@@ -1,0 +1,332 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2325,7 +2325,15 @@
+ 	  firmware skips them when the framebuffer does not have an
+ 	  identity mapping in the caller's active address space.
+ 
+-config CMD_BUTTON
++config MOCHA_WINPROBE_RUNTIME_MAP
++	bool "Keep Mocha EFI virtual-map transition in runtime memory"
++	depends on MOCHA_WINPROBE_FB32 && CPU_V7A && !EFI_GRUB_ARM32_WORKAROUND
++	depends on !EFI_MM_COMM_TEE
++	help
++	  Keep the first SetVirtualAddressMap call and its relocation data
++	  in EFI runtime memory for the Mocha ARM32 WinPE handoff.
++
++config CMD_BUTTON
+ 	bool "button"
+ 	depends on BUTTON
+ 	default y if BUTTON
+diff --git a/lib/efi_loader/efi_runtime.c b/lib/efi_loader/efi_runtime.c
+--- a/lib/efi_loader/efi_runtime.c
++++ b/lib/efi_loader/efi_runtime.c
+@@ -18,7 +18,8 @@
+ #include <rtc.h>
+ #include <asm/global_data.h>
+ #include <u-boot/crc.h>
+-#include <asm/sections.h>
++#include <asm/sections.h>
++#include <linux/sizes.h>
+ 
+ /* For manual relocation support */
+ DECLARE_GLOBAL_DATA_PTR;
+@@ -556,8 +557,58 @@
+ 	       p == (void *)&efi_events.next;
+ }
+ 
+-/**
+- * efi_runtime_detach() - detach unimplemented runtime functions
++#ifdef CONFIG_MOCHA_WINPROBE_RUNTIME_MAP
++#define WINPROBE_RUNTIME_FIXUPS 128
++
++static __efi_runtime_data struct {
++	uintptr_t start;
++	uintptr_t end;
++	unsigned int count;
++	uintptr_t *fixups[WINPROBE_RUNTIME_FIXUPS];
++	bool ready;
++} winprobe_runtime_map;
++
++/* Collect the runtime image's ARM REL targets before boot memory is released. */
++static bool winprobe_prepare_runtime_map(void)
++{
++	const struct elf_rel *rel = (const void *)__efi_runtime_rel_start;
++	uintptr_t start = (uintptr_t)__efi_runtime_start;
++	uintptr_t end = (uintptr_t)__efi_runtime_stop;
++	unsigned int count = 0;
++
++	/* Mocha has no firmware-owned runtime MMIO mappings. */
++	if (!list_empty(&efi_runtime_mmio))
++		return false;
++
++	for (; (uintptr_t)rel < (uintptr_t)__efi_runtime_rel_stop; ++rel) {
++		uintptr_t address = (uintptr_t)rel->offset - CONFIG_TEXT_BASE +
++				    gd->relocaddr;
++		uintptr_t *slot = (void *)address;
++
++		if ((rel->info & R_MASK) != R_RELATIVE ||
++		    address < start || address > end - sizeof(*slot) ||
++		    !IS_ALIGNED(address, sizeof(*slot)))
++			return false;
++		if (efi_is_runtime_service_pointer(slot) ||
++		    (void *)slot == &systab.fw_vendor ||
++		    (void *)slot == &systab.runtime)
++			continue;
++		if (*slot < start || *slot >= end)
++			continue;
++		if (count == ARRAY_SIZE(winprobe_runtime_map.fixups))
++			return false;
++		winprobe_runtime_map.fixups[count++] = slot;
++	}
++
++	winprobe_runtime_map.start = start;
++	winprobe_runtime_map.end = end;
++	winprobe_runtime_map.count = count;
++	return true;
++}
++#endif
++
++/**
++ * efi_runtime_detach() - detach unimplemented runtime functions
+  */
+ void efi_runtime_detach(void)
+ {
+@@ -568,12 +619,18 @@
+ 		/* won't support at runtime */
+ 		efi_runtime_services.update_capsule =
+ 				efi_update_capsule_unsupported;
+-		efi_runtime_services.query_capsule_caps =
+-				efi_query_capsule_caps_unsupported;
+-	}
+-
+-	/* Update CRC32 */
+-	efi_update_table_header_crc32(&efi_runtime_services.hdr);
++		efi_runtime_services.query_capsule_caps =
++				efi_query_capsule_caps_unsupported;
++	}
++
++	/* Update CRC32 */
++	efi_update_table_header_crc32(&efi_runtime_services.hdr);
++
++#ifdef CONFIG_MOCHA_WINPROBE_RUNTIME_MAP
++	winprobe_runtime_map.ready = winprobe_prepare_runtime_map();
++	if (!winprobe_runtime_map.ready)
++		log_err("Mocha EFI runtime relocation setup failed\n");
++#endif
+ }
+ 
+ /**
+@@ -661,7 +718,11 @@
+ 		struct efi_mem_desc *map = (void *)efi_virtmap +
+ 					   (efi_descriptor_size * i);
+ 
+-		if (addr >= map->physical_start &&
++		if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_MAP) &&
++		    !(map->attribute & EFI_MEMORY_RUNTIME))
++			continue;
++
++		if (addr >= map->physical_start &&
+ 		    (addr < map->physical_start
+ 			    + (map->num_pages << EFI_PAGE_SHIFT))) {
+ 			*address = (void *)(uintptr_t)
+@@ -677,13 +738,11 @@
+ 	return ret;
+ }
+ 
+-static __efi_runtime void efi_relocate_runtime_table(ulong offset)
+-{
+-	ulong patchoff;
+-	void **pos;
+-
+-	/* Relocate the runtime services pointers */
+-	patchoff = offset - gd->relocaddr;
++static __efi_runtime void efi_relocate_runtime_table(ulong patchoff)
++{
++	void **pos;
++
++	/* Relocate the runtime services pointers */
+ 	for (pos = (void **)&efi_runtime_services.get_time;
+ 	     pos <= (void **)&efi_runtime_services.query_variable_info; ++pos) {
+ 		if (*pos)
+@@ -793,8 +852,9 @@
+ 		invalidate_icache_all();
+ }
+ 
+-/**
+- * efi_set_virtual_address_map() - change from physical to virtual mapping
++#ifndef CONFIG_MOCHA_WINPROBE_RUNTIME_MAP
++/**
++ * efi_set_virtual_address_map() - change from physical to virtual mapping
+  *
+  * This function implements the SetVirtualAddressMap() runtime service.
+  *
+@@ -912,7 +972,7 @@
+ 
+ 			if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
+ 				winprobe_runtime_trace_mark(WINPROBE_SVAM_RELOCATE);
+-			efi_relocate_runtime_table(new_offset);
++			efi_relocate_runtime_table(new_offset - gd->relocaddr);
+ 			efi_runtime_relocate(new_offset, map);
+ 			ret = EFI_SUCCESS;
+ 			goto out;
+@@ -930,8 +990,119 @@
+ 	return ret;
+ }
+ 
+-/**
+- * efi_add_runtime_mmio() - add memory-mapped IO region
++#else
++/* Keep the addresses used by this loop in registers or on the caller's stack. */
++static noinline void __efi_runtime
++winprobe_apply_runtime_fixups(uintptr_t *const *fixups, unsigned int count,
++			      uintptr_t start, uintptr_t end, uintptr_t delta)
++{
++	uintptr_t address;
++	unsigned int i;
++
++	for (i = 0; i < count; ++i)
++		*fixups[i] += delta;
++
++	for (address = ALIGN_DOWN(start, 32); address < end; address += 32)
++		asm volatile("mcr p15, 0, %0, c7, c10, 1"
++			     : : "r" (address) : "memory");
++	asm volatile("dsb sy\n\tmcr p15, 0, %0, c7, c5, 0\n\tdsb sy\n\tisb"
++		     : : "r" (0) : "memory");
++}
++
++static efi_status_t __efi_runtime EFIAPI
++winprobe_set_virtual_address_map(efi_uintn_t size, efi_uintn_t stride,
++				uint32_t version, struct efi_mem_desc *virtmap)
++{
++	const struct efi_mem_desc *code = NULL;
++	uintptr_t start = winprobe_runtime_map.start;
++	uintptr_t end = winprobe_runtime_map.end;
++	const u8 *entry = (const void *)virtmap;
++	efi_status_t ret = EFI_INVALID_PARAMETER;
++	efi_uintn_t remaining, count = 0;
++	struct efi_event *event;
++	uintptr_t delta;
++	void *tables;
++
++	if (!winprobe_runtime_map.ready)
++		return EFI_UNSUPPORTED;
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_SVAM_ENTER);
++	if (!virtmap || !IS_ALIGNED((uintptr_t)virtmap, __alignof__(*virtmap)) ||
++	    version != EFI_MEMORY_DESCRIPTOR_VERSION ||
++	    stride < sizeof(*virtmap) || !IS_ALIGNED(stride, __alignof__(*virtmap)) ||
++	    size < stride || size - 1 > ULONG_MAX - (uintptr_t)virtmap)
++		goto error;
++
++	for (remaining = size; remaining; remaining -= stride, entry += stride) {
++		const struct efi_mem_desc *desc = (const void *)entry;
++		u64 bytes;
++
++		if (remaining < stride)
++			goto error;
++		++count;
++		if (!(desc->attribute & EFI_MEMORY_RUNTIME))
++			continue;
++		if (!desc->num_pages || desc->num_pages > SZ_4G / EFI_PAGE_SIZE ||
++		    !IS_ALIGNED(desc->physical_start, EFI_PAGE_SIZE) ||
++		    !IS_ALIGNED(desc->virtual_start, EFI_PAGE_SIZE))
++			goto error;
++		bytes = desc->num_pages << EFI_PAGE_SHIFT;
++		if (desc->physical_start > SZ_4G - bytes ||
++		    desc->virtual_start > SZ_4G - bytes)
++			goto error;
++		if (desc->type != EFI_RUNTIME_SERVICES_CODE)
++			continue;
++		if (code || start < desc->physical_start ||
++		    end > desc->physical_start + bytes)
++			goto error;
++		code = desc;
++	}
++
++	ret = EFI_NO_MAPPING;
++	if (!code)
++		goto error;
++	delta = (uintptr_t)(code->virtual_start - code->physical_start);
++
++	efi_virtmap = virtmap;
++	efi_descriptor_size = stride;
++	efi_descriptor_count = count;
++	tables = systab.tables;
++	if (efi_convert_pointer(EFI_OPTIONAL_PTR, &tables) != EFI_SUCCESS) {
++		efi_virtmap = NULL;
++		goto error;
++	}
++
++	winprobe_runtime_map.ready = false;
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_SVAM_RELOCATE);
++	/* The event list and virtual-address callbacks are in runtime memory. */
++	list_for_each_entry(event, &efi_events, link) {
++		if (event->notify_function)
++			event->notify_function(event, event->notify_context);
++	}
++	efi_virtmap = NULL;
++	systab.tables = tables;
++	systab.fw_vendor = (void *)((uintptr_t)systab.fw_vendor + delta);
++	systab.runtime = (void *)((uintptr_t)systab.runtime + delta);
++	efi_update_table_header_crc32(&systab.hdr);
++	efi_relocate_runtime_table(delta);
++
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_SVAM_OK);
++	/* Switch the remaining absolute references after the last physical call. */
++	winprobe_apply_runtime_fixups(winprobe_runtime_map.fixups,
++				      winprobe_runtime_map.count, start, end, delta);
++	return EFI_SUCCESS;
++
++error:
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_SVAM_ERROR);
++	return ret;
++}
++#endif
++
++/**
++ * efi_add_runtime_mmio() - add memory-mapped IO region
+  *
+  * This function adds a memory-mapped IO region to the memory map to make it
+  * available at runtime.
+@@ -1006,7 +1177,11 @@
+ 	.set_time = &efi_set_time_boottime,
+ 	.get_wakeup_time = (void *)&efi_unimplemented,
+ 	.set_wakeup_time = (void *)&efi_unimplemented,
+-	.set_virtual_address_map = &efi_set_virtual_address_map,
++#ifdef CONFIG_MOCHA_WINPROBE_RUNTIME_MAP
++	.set_virtual_address_map = &winprobe_set_virtual_address_map,
++#else
++	.set_virtual_address_map = &efi_set_virtual_address_map,
++#endif
+ 	.convert_pointer = efi_convert_pointer,
+ 	.get_variable = efi_get_variable,
+ 	.get_next_variable_name = efi_get_next_variable_name,
+diff --git a/lib/efi_loader/winprobe_runtime_trace.c b/lib/efi_loader/winprobe_runtime_trace.c
+--- a/lib/efi_loader/winprobe_runtime_trace.c
++++ b/lib/efi_loader/winprobe_runtime_trace.c
+@@ -31,7 +31,7 @@
+ }
+ 
+ /* Winload can call the first runtime service under its own page tables. */
+-static bool winprobe_fb_identity_writable(uintptr_t address)
++static bool __efi_runtime winprobe_fb_identity_writable(uintptr_t address)
+ {
+ 	u32 ttbcr, saved_par, par, mask;
+ 
+@@ -59,9 +59,9 @@
+ 	return !((par ^ address) & mask);
+ }
+ 
+-void winprobe_runtime_trace_mark(enum winprobe_runtime_stage stage)
+-{
+-	static const u32 colours[] = {
++void __efi_runtime winprobe_runtime_trace_mark(enum winprobe_runtime_stage stage)
++{
++	static const u32 __efi_runtime_rodata colours[] = {
+ 		[WINPROBE_EBS_OK] = 0xffffffff,
+ 		[WINPROBE_SVAM_ENTER] = 0xff00ffff,
+ 		[WINPROBE_SVAM_RELOCATE] = 0xffffb000,

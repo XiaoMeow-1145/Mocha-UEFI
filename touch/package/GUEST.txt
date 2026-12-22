@@ -1,0 +1,35 @@
+Mocha Touch VHF 0.2.0.0 | Windows 10 ARM32 build 15035 | local development
+
+Use an isolated, disposable Windows guest. Verify the complete ZIP SHA-256 against the release handoff before extracting. The only intended signer is the public DER certificate below. The one-use private key was closed after signing. The certificate has code-signing EKU and covers the project's 2017 guest clock. HOST-CHECK.json records its validity interval and the two signing times.
+
+Certificate SHA-256  @CERT_SHA256@
+Certificate SHA-1 thumbprint (Windows store lookup)  @THUMBPRINT@
+
+Prerequisite for kernel admission: prepare the disposable guest's own loader for TESTSIGNING, then boot that guest. From an elevated prompt in that installed test guest, bcdedit /set {current} testsigning on followed by a reboot enables it when permitted by that guest's boot policy. For WinPE use the existing SD lab's prepared TESTSIGNING guest/boot entry. Confirm bcdedit /enum {current} reports testsigning Yes. Apply these commands only to the disposable guest.
+
+Assume the ZIP has been extracted to D:\Touch in the guest. Change the drive letter to the actual volume. Run the commands from an elevated prompt. Use the full ARM32 Enterprise certutil on desktop. Stock 15035 WinPE lacks certutil; the project's test PE supplies X:\Mocha\certutil.exe and its dependencies.
+
+cd /d D:\Touch
+set "CERTUTIL=certutil.exe"
+rem Use this next line only in the prepared WinPE guest.
+rem set "CERTUTIL=X:\Mocha\certutil.exe"
+"%CERTUTIL%" -hashfile Mocha-Touch-15035-LOCAL-DEV.cer SHA256
+rem Match the DER SHA-256 above before trusting the certificate.
+"%CERTUTIL%" -addstore -f Root Mocha-Touch-15035-LOCAL-DEV.cer
+"%CERTUTIL%" -addstore -f TrustedPublisher Mocha-Touch-15035-LOCAL-DEV.cer
+"%CERTUTIL%" -store Root @THUMBPRINT@
+"%CERTUTIL%" -store TrustedPublisher @THUMBPRINT@
+
+Windows 15035 PE, current RAM session
+  drvload D:\Touch\driver\MochaTouchVhf.inf
+
+Windows 15035 Enterprise guest
+  pnputil /add-driver D:\Touch\driver\MochaTouchVhf.inf /install
+
+PnP binding needs the ACPI\MCHA0001 source or an explicitly created ROOT\MCHA0001 lab devnode. On a disposable guest that needs a single root test instance, an ARM32 DevCon from the matching lab may be used once with devcon install D:\Touch\driver\MochaTouchVhf.inf "ROOT\MCHA0001". Each repeated devcon install can create another instance. A guest with no matching device can stage the package successfully. VHF is the inbox demand-start lower filter, so retain the original inbox files. The source expects the project firmware touch-sample interface.
+
+Check the source instance, its status/problem code and its lower filter, then the HID collection child. DevCon in the ARM32 lab can report devcon status "ACPI\MCHA0001" or devcon status "ROOT\MCHA0001" and devcon hwids =HIDClass. On Enterprise, Device Manager can show Hardware Ids, Problem Code, Device Status and Devices by connection. Inspect %SystemRoot%\INF\setupapi.dev.log after installation. Require a started source, problem code 0 and the matching HID touch child; for end-to-end input also record an actual press/move/lift from the firmware source. A drvload or pnputil exit code alone only describes the install request. Code 52 or 0xC0000428 indicates kernel signature policy rejected the package.
+
+Discard the test guest or revert its snapshot when finished. If reusing a disposable Enterprise guest, remove the test device, identify this exact package's oemNN.inf in pnputil /enum-drivers, run pnputil /delete-driver oemNN.inf /uninstall and remove the exact leaf after its last use:
+"%CERTUTIL%" -delstore TrustedPublisher @THUMBPRINT@
+"%CERTUTIL%" -delstore Root @THUMBPRINT@

@@ -1,0 +1,17 @@
+--- a/audio-windows/filters.cpp
++++ b/audio-windows/filters.cpp
+@@ -126,6 +126,14 @@ static NTSTATUS ProposeFormat(PPCPROPERTY_REQUEST request) {
+     auto format = static_cast<PKSDATAFORMAT>(request->Value);
+     if (!format || request->ValueSize < sizeof(KSDATAFORMAT) || format->FormatSize > request->ValueSize)
+         return STATUS_INVALID_PARAMETER;
++    // 15035 probes the format family before it has a WAVEFORMATEX payload.
++    // Let its data-range query decide; this header cannot open a stream.
++    if (request->ValueSize == sizeof(KSDATAFORMAT) && format->FormatSize == sizeof(KSDATAFORMAT) &&
++        IsEqualGUID(format->MajorFormat, KSDATAFORMAT_TYPE_AUDIO) &&
++        IsEqualGUID(format->SubFormat, KSDATAFORMAT_SUBTYPE_PCM) &&
++        IsEqualGUID(format->Specifier, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX)) {
++        return STATUS_NOT_SUPPORTED;
++    }
+     return SupportedFormat(format) ? STATUS_SUCCESS : STATUS_NO_MATCH;
+ }
+ 

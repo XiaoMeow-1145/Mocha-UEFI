@@ -1,0 +1,33 @@
+--- a/include/hw/sd/sdhci.h
++++ b/include/hw/sd/sdhci.h
+@@ -94,6 +94,7 @@
+     /* RO Host Controller Version Register always reads as 0x2401 */
+ 
+     /* Configurable properties */
++    bool wp_pin_low;
+     bool pending_insert_quirk; /* Quirk for Raspberry Pi card insert int */
+     uint32_t quirks;
+     uint8_t endianness;
+--- a/hw/sd/sdhci-pci.c
++++ b/hw/sd/sdhci-pci.c
+@@ -24,6 +24,7 @@
+ 
+ static Property sdhci_pci_properties[] = {
+     DEFINE_SDHCI_COMMON_PROPERTIES(SDHCIState),
++    DEFINE_PROP_BOOL("x-wp-pin-low", SDHCIState, wp_pin_low, false),
+     DEFINE_PROP_END_OF_LIST(),
+ };
+ 
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -1030,6 +1030,10 @@
+         break;
+     case SDHC_PRNSTS:
+         ret = s->prnsts;
++        /* Board strap affects only the host's sampled WP pin level. */
++        if (s->wp_pin_low) {
++            ret &= ~SDHC_WRITE_PROTECT;
++        }
+         ret = FIELD_DP32(ret, SDHC_PRNSTS, DAT_LVL,
+                          sdbus_get_dat_lines(&s->sdbus));
+         ret = FIELD_DP32(ret, SDHC_PRNSTS, CMD_LVL,

@@ -1,0 +1,73 @@
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -400,7 +400,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3247444d; /* "MDG2" */
++    MochaDiag.magic=0x3347444d; /* "MDG3" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -63,7 +63,8 @@
+     ULONG quiet, snaps;
+     ULONG snap[MOCHA_DIAG_SNAPS];
+     /* First MochaBusEnter since MochaDiagBegin. busPath: 1 no event, 2 wait failed,
+-     * 3 controller busy, 4 config load timeout, 5 FIFO flush timeout, 6 entered. */
++     * 3 controller busy even after one reset, 4 config load timeout, 5 FIFO flush
++     * timeout, 6 entered, 8 entered after one reset cleared busy. */
+     ULONG busPath, busWait, bus[20];
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+--- a/audio-speaker/tegra.c
++++ b/audio-speaker/tegra.c
+@@ -130,6 +130,7 @@
+ static NTSTATUS BusSetup(MOCHA_BOARD *b, BOOLEAN record)
+ {
+     ULONG i;
++    BOOLEAN wasBusy = FALSE;
+     if (record) {
+         MochaDiag.bus[0] = Reg(b, Car, 0x10);
+         MochaDiag.bus[1] = Reg(b, Car, 0x04);
+@@ -152,14 +153,24 @@
+         MochaDiag.bus[19] = Reg(b, Car, 0x04);
+     }
+     if (Reg(b, Bus, 0x1c) & (1u << 8)) {
++        /* Field record 2026-12-22: the controller arrives out of reset, clocked,
++         * still configured by the boot firmware and with this bit stuck. The
++         * shared lock is held, so reset the controller once (as Transfer's own
++         * error path does) and look again. */
++        wasBusy = TRUE;
++        if (record) MochaDiag.bus[15] = Reg(b, Bus, 0x1c);
++        Put(b, Car, 0x300, 1u << 12);
++        KeStallExecutionProcessor(2);
++        Put(b, Car, 0x304, 1u << 12);
++        KeStallExecutionProcessor(2);
+         if (record) {
+-            /* Read only: does the busy bit clear by itself? */
+-            MochaDiag.busPath = 3;
+-            DelayMs(1);   MochaDiag.bus[15] = Reg(b, Bus, 0x1c);
+-            DelayMs(10);  MochaDiag.bus[16] = Reg(b, Bus, 0x1c);
+-            DelayMs(100); MochaDiag.bus[17] = Reg(b, Bus, 0x1c);
++            MochaDiag.bus[16] = Reg(b, Bus, 0x1c);
++            MochaDiag.bus[17] = Reg(b, Bus, 0x00);
++        }
++        if (Reg(b, Bus, 0x1c) & (1u << 8)) {
++            if (record) MochaDiag.busPath = 3;
++            return STATUS_DEVICE_BUSY;
+         }
+-        return STATUS_DEVICE_BUSY;
+     }
+     /* PLLP is 408 MHz on T124. Divide by 5, then 26*8 for ~392 kHz. */
+     Bits(b, Car, 0x124, 0xe000ffff, 4);
+@@ -173,7 +184,7 @@
+     Bits(b, Bus, 0x5c, 3, 3);
+     for (i = 0; i < 1000 && (Reg(b, Bus, 0x5c) & 3); i++) KeStallExecutionProcessor(2);
+     if (i == 1000) { if (record) MochaDiag.busPath = 5; return STATUS_IO_TIMEOUT; }
+-    if (record) MochaDiag.busPath = 6;
++    if (record) MochaDiag.busPath = wasBusy ? 8 : 6;
+     return STATUS_SUCCESS;
+ }
+ 

@@ -14,6 +14,9 @@
 #include <video.h>
 
 #include "mocha_winacpi.h"
+#ifdef CONFIG_MOCHA_WINPROBE_USB1
+#include "mocha_winusb.h"
+#endif
 
 #define WINPROBE_MAX_DISK_SIZE (256U * 1024U * 1024U)
 
@@ -45,6 +48,18 @@ static void winprobe_stage(const char *message)
 		video_sync_all();
 }
 
+static efi_status_t winprobe_publish_acpi(struct winprobe_acpi *acpi,
+					 struct efi_event **timer_event, bool usb_ready)
+{
+	efi_status_t status;
+
+	winprobe_stage("publishing ACPI for the boot CPU");
+	status = winprobe_install_acpi(acpi, timer_event, usb_ready);
+	if (status != EFI_SUCCESS)
+		printf("WINPROBE ACPI setup = 0x%016llx\n", (unsigned long long)status);
+	return status;
+}
+
 static efi_status_t winprobe_load(struct udevice *ram, const char *name,
 				 efi_handle_t *image)
 {
@@ -73,13 +88,21 @@ static int do_winprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 	unsigned long size = winprobe_disk_gz_end - winprobe_disk_gz;
 	struct udevice *ram;
 	efi_handle_t image = NULL;
+	struct efi_event *timer_event = NULL;
 	efi_status_t status;
-	u64 address = 0, acpi_page = 0;
+	struct winprobe_acpi acpi = {};
+#ifdef CONFIG_MOCHA_WINPROBE_USB1
+	struct winprobe_usb usb = {};
+#endif
+	u64 address = 0;
 	u32 raw_size, output_crc, expected_crc, pages, cntfrq;
 	unsigned long start;
 	void *disk;
 	int error;
-	bool test_icache = argc == 2 && !strcmp(argv[1], "acpi-icache");
+	bool test_usb = IS_ENABLED(CONFIG_MOCHA_WINPROBE_USB1) && argc == 2 &&
+			!strcmp(argv[1], "acpi-usb");
+	bool test_timer = test_usb || (argc == 2 && !strcmp(argv[1], "acpi-timer"));
+	bool test_icache = test_timer || (argc == 2 && !strcmp(argv[1], "acpi-icache"));
 
 	if (argc == 2 && !test_icache && strcmp(argv[1], "acpi"))
 		return CMD_RET_USAGE;
@@ -108,14 +131,12 @@ static int do_winprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 		       (unsigned long long)status);
 		return CMD_RET_FAILURE;
 	}
-	if (argc == 2) {
-		winprobe_stage("publishing ACPI for the boot CPU");
-		status = winprobe_install_acpi(&acpi_page);
-		if (status != EFI_SUCCESS) {
-			printf("WINPROBE ACPI setup = 0x%016llx\n",
-			       (unsigned long long)status);
-			return CMD_RET_FAILURE;
-		}
+	if (test_usb) {
+		winprobe_stage("connect the passive OTG adapter and keyboard while the RAM disk loads");
+	} else if (argc == 2) {
+		status = winprobe_publish_acpi(&acpi, test_timer ? &timer_event : NULL, false);
+		if (status != EFI_SUCCESS)
+			goto free_acpi;
 	}
 	asm volatile("mrc p15, 0, %0, c14, c0, 0" : "=r" (cntfrq));
 	printf("WINPROBE SCTLR=%08x CNTFRQ=%u Hz\n", get_cr(), cntfrq);
@@ -158,6 +179,21 @@ static int do_winprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 		status = EFI_DEVICE_ERROR;
 		goto free_pages;
 	}
+#ifdef CONFIG_MOCHA_WINPROBE_USB1
+	/* Inflating the disk takes minutes on Mocha. Sample the cable close to
+	 * handoff so an earlier USB role cannot leave a stale ACPI descriptor.
+	 */
+	if (test_usb) {
+		error = winprobe_usb_prepare(&usb);
+		if (error)
+			printf("WINPROBE USB1 unavailable (%d), continuing with CPU ACPI\n", error);
+		else
+			winprobe_stage("USB1 host ready for Windows");
+		status = winprobe_publish_acpi(&acpi, &timer_event, !error);
+		if (status != EFI_SUCCESS)
+			goto free_pages;
+	}
+#endif
 	winprobe_stage("registering RAM disk");
 	error = blkmap_create_ramdisk("winprobe", (ulong)address, raw_size, &ram);
 	if (error) {
@@ -201,12 +237,23 @@ static int do_winprobe(struct cmd_tbl *cmdtp, int flag, int argc,
 free_pages:
 	efi_free_pages(address, pages);
 free_acpi:
-	if (acpi_page && winprobe_remove_acpi(acpi_page) != EFI_SUCCESS) {
+	if (timer_event)
+		EFI_CALL(efi_close_event(timer_event));
+	if (acpi.tables && winprobe_remove_acpi(&acpi) != EFI_SUCCESS) {
 		puts("WINPROBE ACPI cleanup failed\n");
-		return CMD_RET_FAILURE;
+		status = EFI_DEVICE_ERROR;
 	}
+#ifdef CONFIG_MOCHA_WINPROBE_USB1
+	if (test_usb)
+		winprobe_usb_release(&usb);
+#endif
 	return status == EFI_SUCCESS ? CMD_RET_SUCCESS : CMD_RET_FAILURE;
 }
 
 U_BOOT_CMD(winprobe, 2, 0, do_winprobe, "launch an EFI app from the embedded RAM ESP",
-	   "[acpi|acpi-icache] - publish single-CPU ACPI; acpi-icache enables I-cache before EFI entry");
+	   "[acpi|acpi-icache|acpi-timer] - publish single-CPU ACPI\n"
+	   "acpi-timer also tests the virtual timer before ExitBootServices"
+#ifdef CONFIG_MOCHA_WINPROBE_USB1
+	   "\nacpi-usb adds USB1 when a grounded OTG cable is ready"
+#endif
+);

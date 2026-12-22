@@ -1,0 +1,48 @@
+[Version]
+Signature="$Windows NT$"
+Class=SDHost
+ClassGuid={a0a588a4-c46f-4b37-b7ea-c82fe89870c6}
+Provider=%Provider%
+DriverVer=01/01/2020,0.1.0.0
+CatalogFile=mochasd3.cat
+
+[Manufacturer]
+%Provider%=Board,NTarm.10.0
+
+[Board.NTarm.10.0]
+%SD3%=MochaSD3,ACPI\MOCH0003
+
+[MochaSD3.NT]
+CopyFiles=MochaDriver
+
+[MochaSD3.NT.Services]
+AddService=mochasd3,0x00000002,MochaService
+
+[MochaService]
+DisplayName=%SD3%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\mochasd3.sys
+LoadOrderGroup=System Bus Extender
+AddReg=BootFromSd
+
+[BootFromSd]
+HKR,,BootFlags,0x00010001,0x00000008
+
+[DestinationDirs]
+MochaDriver=12
+
+[MochaDriver]
+mochasd3.sys
+
+[SourceDisksNames]
+1=%Media%,,,
+
+[SourceDisksFiles]
+mochasd3.sys=1
+
+[Strings]
+Provider="Mocha board project"
+SD3="Mocha Tegra124 external microSD host"
+Media="Mocha SDMMC3 driver"

@@ -1,0 +1,597 @@
+# Linear ARM listing of bounded stock snippets; literal/data words may decode as instructions.
+# No ARM instruction is executed. Reachability must be classified separately.
+
+tegra_smp_ops 0xc0d83624
+  extent=28 bytes, sha256=4ab9454b5a33e3183c9eeac8fe0fab9e3df261296e69c2173508ad50e337d6a2
+c0d83624: 7022d3c0 .word    0xc0d32270 ; data tegra_smp_init_cpus
+c0d83628: 3022d3c0 .word    0xc0d32230 ; data tegra_smp_prepare_cpus
+c0d8362c: 904a8fc0 .word    0xc08f4a90 ; data tegra_secondary_init
+c0d83630: 98468fc0 .word    0xc08f4698 ; data tegra_boot_secondary
+c0d83634: a8ff03c0 .word    0xc003ffa8 ; data tegra_cpu_kill
+c0d83638: 240004c0 .word    0xc0040024 ; data tegra_cpu_die
+c0d8363c: 78ac04c0 .word    0xc004ac78 ; data tegra_cpu_disable
+
+tegra_smp_prepare_cpus 0xc0d32230
+  extent=64 bytes, sha256=b454a83a3f5cfaf3eaedebeb4f02e49454a3ae0d9a03224addea7c20d98379ed
+c0d32230: 38402de9 push     {r3, r4, r5, lr}
+c0d32234: 0050a0e1 mov      r5, r0
+c0d32238: 28409fe5 ldr      r4, [pc, #0x28] ; literal@c0d32268=c0deb448 tegra_cpu_init_bits
+c0d3223c: 0000a0e3 mov      r0, #0
+c0d32240: 0410a0e1 mov      r1, r4
+c0d32244: c10ed6eb bl       #0xc02b5d50 ; _set_bit
+c0d32248: 1c309fe5 ldr      r3, [pc, #0x1c] ; literal@c0d3226c=c0e24370 tegra_cpu_power_mask
+c0d3224c: 0000a0e3 mov      r0, #0
+c0d32250: 001093e5 ldr      r1, [r3]
+c0d32254: bd0ed6eb bl       #0xc02b5d50 ; _set_bit
+c0d32258: 010055e3 cmp      r5, #1
+c0d3225c: 0450c405 strbeq   r5, [r4, #4]
+c0d32260: 3840bde8 pop      {r3, r4, r5, lr}
+c0d32264: 460000ea b        #0xc0d32384 ; tegra_cpu_reset_handler_init
+c0d32268: 48b4dec0 .word    0xc0deb448 ; data tegra_cpu_init_bits
+c0d3226c: 7043e2c0 .word    0xc0e24370 ; data tegra_cpu_power_mask
+
+tegra_boot_secondary 0xc08f4698
+  extent=1016 bytes, sha256=904655a4e2b9596d638794ea9e1c767c8248a3b9a82478cf4045f6d3ac85eb16
+c08f4698: f8402de9 push     {r3, r4, r5, r6, r7, lr}
+c08f469c: bc239fe5 ldr      r2, [pc, #0x3bc] ; literal@c08f4a60=c0df5908 __cpu_logical_map
+c08f46a0: bc339fe5 ldr      r3, [pc, #0x3bc] ; literal@c08f4a64=c0df46e0 loops_per_jiffy
+c08f46a4: 004192e7 ldr      r4, [r2, r0, lsl #2]
+c08f46a8: 003093e5 ldr      r3, [r3]
+c08f46ac: b4239fe5 ldr      r2, [pc, #0x3b4] ; literal@c08f4a68=c0fd277c preset_lpj
+c08f46b0: 003082e5 str      r3, [r2]
+c08f46b4: b03f10ee mrc      p15, #0, r3, c0, c0, #5
+c08f46b8: 5334e3e7 ubfx     r3, r3, #8, #4
+c08f46bc: 000053e3 cmp      r3, #0
+c08f46c0: 0e00001a bne      #0xc08f4700 ; tegra_boot_secondary+0x68
+c08f46c4: 5ff07ff5 dmb      sy
+c08f46c8: 97c6dceb bl       #0xc002612c ; tegra_get_chip_id
+c08f46cc: 300050e3 cmp      r0, #0x30
+c08f46d0: 3900000a beq      #0xc08f47bc ; tegra_boot_secondary+0x124
+c08f46d4: 0400008a bhi      #0xc08f46ec ; tegra_boot_secondary+0x54
+c08f46d8: 140050e3 cmp      r0, #0x14
+c08f46dc: 9e00000a beq      #0xc08f495c ; tegra_boot_secondary+0x2c4
+c08f46e0: 200050e3 cmp      r0, #0x20
+c08f46e4: c900001a bne      #0xc08f4a10 ; tegra_boot_secondary+0x378
+c08f46e8: 270000ea b        #0xc08f478c ; tegra_boot_secondary+0xf4
+c08f46ec: 350050e3 cmp      r0, #0x35
+c08f46f0: 9900000a beq      #0xc08f495c ; tegra_boot_secondary+0x2c4
+c08f46f4: 400050e3 cmp      r0, #0x40
+c08f46f8: c400001a bne      #0xc08f4a10 ; tegra_boot_secondary+0x378
+c08f46fc: 960000ea b        #0xc08f495c ; tegra_boot_secondary+0x2c4
+c08f4700: ff3f0fe3 movw     r3, #0xffff
+c08f4704: c03d4fe3 movt     r3, #0xfdc0
+c08f4708: 0b2613e5 ldr      r2, [r3, #-0x60b]
+c08f470c: 4ff07ff5 dsb      sy
+c08f4710: ff3f06e3 movw     r3, #0x6fff
+c08f4714: a03d4fe3 movt     r3, #0xfda0
+c08f4718: 6f1c13e5 ldr      r1, [r3, #-0xc6f]
+c08f471c: 4ff07ff5 dsb      sy
+c08f4720: 200012e3 tst      r2, #0x20
+c08f4724: b700001a bne      #0xc08f4a08 ; tegra_boot_secondary+0x370
+c08f4728: 010011e3 tst      r1, #1
+c08f472c: b500001a bne      #0xc08f4a08 ; tegra_boot_secondary+0x370
+c08f4730: 34339fe5 ldr      r3, [pc, #0x334] ; literal@c08f4a6c=c0fd8674 number_of_cores
+c08f4734: 003093e5 ldr      r3, [r3]
+c08f4738: 000053e3 cmp      r3, #0
+c08f473c: 000000ca bgt      #0xc08f4744 ; tegra_boot_secondary+0xac
+c08f4740: bd0e00eb bl       #0xc08f823c ; available_cpus.part.0
+c08f4744: 040053e1 cmp      r3, r4
+c08f4748: b800008a bhi      #0xc08f4a30 ; tegra_boot_secondary+0x398
+c08f474c: ad0000ea b        #0xc08f4a08 ; tegra_boot_secondary+0x370
+c08f4750: 435bddeb bl       #0xc004b464 ; tegra_getspeed
+c08f4754: 0070a0e1 mov      r7, r0
+c08f4758: 0500a0e1 mov      r0, r5
+c08f475c: 9accdceb bl       #0xc00279cc ; clk_get_min_rate
+c08f4760: fa1fa0e3 mov      r1, #0x3e8
+c08f4764: 8402e7eb bl       #0xc02b517c ; __aeabi_uidiv/__udivsi3
+c08f4768: 070050e1 cmp      r0, r7
+c08f476c: 0700a031 movlo    r0, r7
+c08f4770: 4b5bddeb bl       #0xc004b4a4 ; tegra_update_cpu_speed
+c08f4774: 0600a0e1 mov      r0, r6
+c08f4778: 0510a0e1 mov      r1, r5
+c08f477c: 53dadceb bl       #0xc002b0d0 ; tegra_cluster_switch
+c08f4780: 000050e3 cmp      r0, #0
+c08f4784: ceffff0a beq      #0xc08f46c4 ; tegra_boot_secondary+0x2c
+c08f4788: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f478c: 0400a0e1 mov      r0, r4
+c08f4790: 0010a0e3 mov      r1, #0
+c08f4794: e32eddeb bl       #0xc0040328 ; flowctrl_write_cpu_halt
+c08f4798: d0329fe5 ldr      r3, [pc, #0x2d0] ; literal@c08f4a70=c0fd33a8 tegra_cpu_car_ops
+c08f479c: 003093e5 ldr      r3, [r3]
+c08f47a0: 0c3093e5 ldr      r3, [r3, #0xc]
+c08f47a4: 000053e3 cmp      r3, #0
+c08f47a8: 9a00001a bne      #0xc08f4a18 ; tegra_boot_secondary+0x380
+c08f47ac: c0029fe5 ldr      r0, [pc, #0x2c0] ; literal@c08f4a74=c0b89510 activity_stats_fops+0x176af8
+c08f47b0: 5310a0e3 mov      r1, #0x53
+c08f47b4: 80c4ddeb bl       #0xc00659bc ; warn_slowpath_null
+c08f47b8: 620000ea b        #0xc08f4948 ; tegra_boot_secondary+0x2b0
+c08f47bc: 0400a0e1 mov      r0, r4
+c08f47c0: 0010a0e3 mov      r1, #0
+c08f47c4: d72eddeb bl       #0xc0040328 ; flowctrl_write_cpu_halt
+c08f47c8: 0d20a0e1 mov      r2, sp
+c08f47cc: 7f3dc2e3 bic      r3, r2, #0x1fc0
+c08f47d0: 3f30c3e3 bic      r3, r3, #0x3f
+c08f47d4: 143093e5 ldr      r3, [r3, #0x14]
+c08f47d8: 040053e1 cmp      r3, r4
+c08f47dc: 0000001a bne      #0xc08f47e4 ; tegra_boot_secondary+0x14c
+c08f47e0: f201f0e7 udf      #0x12
+c08f47e4: b03f10ee mrc      p15, #0, r3, c0, c0, #5
+c08f47e8: 5334e3e7 ubfx     r3, r3, #8, #4
+c08f47ec: 000053e3 cmp      r3, #0
+c08f47f0: 0000000a beq      #0xc08f47f8 ; tegra_boot_secondary+0x160
+c08f47f4: f201f0e7 udf      #0x12
+c08f47f8: 000054e3 cmp      r4, #0
+c08f47fc: 1f1084e2 add      r1, r4, #0x1f
+c08f4800: 70229fe5 ldr      r2, [pc, #0x270] ; literal@c08f4a78=c0deb448 tegra_cpu_init_bits
+c08f4804: 1f3004e2 and      r3, r4, #0x1f
+c08f4808: 0410a0a1 movge    r1, r4
+c08f480c: c112a0e1 asr      r1, r1, #5
+c08f4810: 012192e7 ldr      r2, [r2, r1, lsl #2]
+c08f4814: 44129fe5 ldr      r1, [pc, #0x244] ; literal@c08f4a60=c0df5908 __cpu_logical_map
+c08f4818: 3233a0e1 lsr      r3, r2, r3
+c08f481c: 010013e3 tst      r3, #1
+c08f4820: 044191e7 ldr      r4, [r1, r4, lsl #2]
+c08f4824: 0400001a bne      #0xc08f483c ; tegra_boot_secondary+0x1a4
+c08f4828: 0400a0e1 mov      r0, r4
+c08f482c: 850e00eb bl       #0xc08f8248 ; is_cpu_powered
+c08f4830: 000050e3 cmp      r0, #0
+c08f4834: 2b00001a bne      #0xc08f48e8 ; tegra_boot_secondary+0x250
+c08f4838: 120000ea b        #0xc08f4888 ; tegra_boot_secondary+0x1f0
+c08f483c: 3200a0e3 mov      r0, #0x32
+c08f4840: 34629fe5 ldr      r6, [pc, #0x234] ; literal@c08f4a7c=c0db80c0 jiffies/jiffies_64
+c08f4844: 11dfddeb bl       #0xc006c490 ; msecs_to_jiffies
+c08f4848: 30729fe5 ldr      r7, [pc, #0x230] ; literal@c08f4a80=c0f4c9d4 arm_delay_ops
+c08f484c: 005096e5 ldr      r5, [r6]
+c08f4850: 055080e0 add      r5, r0, r5
+c08f4854: 0400a0e1 mov      r0, r4
+c08f4858: 7a0e00eb bl       #0xc08f8248 ; is_cpu_powered
+c08f485c: 000050e3 cmp      r0, #0
+c08f4860: 2000001a bne      #0xc08f48e8 ; tegra_boot_secondary+0x250
+c08f4864: 043097e5 ldr      r3, [r7, #4]
+c08f4868: 02070de3 movw     r0, #0xd702
+c08f486c: a30040e3 movt     r0, #0xa3
+c08f4870: 33ff2fe1 blx      r3
+c08f4874: 003096e5 ldr      r3, [r6]
+c08f4878: 033065e0 rsb      r3, r5, r3
+c08f487c: 000053e3 cmp      r3, #0
+c08f4880: f3ffffba blt      #0xc08f4854 ; tegra_boot_secondary+0x1bc
+c08f4884: e7ffffea b        #0xc08f4828 ; tegra_boot_secondary+0x190
+c08f4888: 000054e3 cmp      r4, #0
+c08f488c: 08008412 addne    r0, r4, #8
+c08f4890: 0e00a003 moveq    r0, #0xe
+c08f4894: 59f4dceb bl       #0xc0031a00 ; tegra_unpowergate_partition
+c08f4898: 000050e3 cmp      r0, #0
+c08f489c: 2900001a bne      #0xc08f4948 ; tegra_boot_secondary+0x2b0
+c08f48a0: d4619fe5 ldr      r6, [pc, #0x1d4] ; literal@c08f4a7c=c0db80c0 jiffies/jiffies_64
+c08f48a4: d4719fe5 ldr      r7, [pc, #0x1d4] ; literal@c08f4a80=c0f4c9d4 arm_delay_ops
+c08f48a8: 005096e5 ldr      r5, [r6]
+c08f48ac: 275c85e2 add      r5, r5, #0x2700
+c08f48b0: 105085e2 add      r5, r5, #0x10
+c08f48b4: 0400a0e1 mov      r0, r4
+c08f48b8: 620e00eb bl       #0xc08f8248 ; is_cpu_powered
+c08f48bc: 000050e3 cmp      r0, #0
+c08f48c0: 0800001a bne      #0xc08f48e8 ; tegra_boot_secondary+0x250
+c08f48c4: 043097e5 ldr      r3, [r7, #4]
+c08f48c8: 02070de3 movw     r0, #0xd702
+c08f48cc: a30040e3 movt     r0, #0xa3
+c08f48d0: 33ff2fe1 blx      r3
+c08f48d4: 003096e5 ldr      r3, [r6]
+c08f48d8: 033065e0 rsb      r3, r5, r3
+c08f48dc: 000053e3 cmp      r3, #0
+c08f48e0: f3ffffba blt      #0xc08f48b4 ; tegra_boot_secondary+0x21c
+c08f48e4: 170000ea b        #0xc08f4948 ; tegra_boot_secondary+0x2b0
+c08f48e8: 80319fe5 ldr      r3, [pc, #0x180] ; literal@c08f4a70=c0fd33a8 tegra_cpu_car_ops
+c08f48ec: 003093e5 ldr      r3, [r3]
+c08f48f0: 0c3093e5 ldr      r3, [r3, #0xc]
+c08f48f4: 000053e3 cmp      r3, #0
+c08f48f8: 4900001a bne      #0xc08f4a24 ; tegra_boot_secondary+0x38c
+c08f48fc: 70019fe5 ldr      r0, [pc, #0x170] ; literal@c08f4a74=c0b89510 activity_stats_fops+0x176af8
+c08f4900: 5310a0e3 mov      r1, #0x53
+c08f4904: 2cc4ddeb bl       #0xc00659bc ; warn_slowpath_null
+c08f4908: 70319fe5 ldr      r3, [pc, #0x170] ; literal@c08f4a80=c0f4c9d4 arm_delay_ops
+c08f490c: 02070de3 movw     r0, #0xd702
+c08f4910: a30040e3 movt     r0, #0xa3
+c08f4914: 042093e5 ldr      r2, [r3, #4]
+c08f4918: 0350a0e1 mov      r5, r3
+c08f491c: 32ff2fe1 blx      r2
+c08f4920: 000054e3 cmp      r4, #0
+c08f4924: 08008412 addne    r0, r4, #8
+c08f4928: 0e00a003 moveq    r0, #0xe
+c08f492c: 39f7dceb bl       #0xc0032618 ; tegra_powergate_remove_clamping
+c08f4930: 000050e3 cmp      r0, #0
+c08f4934: f880bd18 popne    {r3, r4, r5, r6, r7, pc}
+c08f4938: 02070de3 movw     r0, #0xd702
+c08f493c: 043095e5 ldr      r3, [r5, #4]
+c08f4940: a30040e3 movt     r0, #0xa3
+c08f4944: 33ff2fe1 blx      r3
+c08f4948: 0400a0e1 mov      r0, r4
+c08f494c: 0010a0e3 mov      r1, #0
+c08f4950: 692eddeb bl       #0xc00402fc ; flowctrl_write_cpu_csr
+c08f4954: 0000a0e3 mov      r0, #0
+c08f4958: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f495c: 0d20a0e1 mov      r2, sp
+c08f4960: 7f3dc2e3 bic      r3, r2, #0x1fc0
+c08f4964: 3f30c3e3 bic      r3, r3, #0x3f
+c08f4968: 143093e5 ldr      r3, [r3, #0x14]
+c08f496c: 040053e1 cmp      r3, r4
+c08f4970: 0000001a bne      #0xc08f4978 ; tegra_boot_secondary+0x2e0
+c08f4974: f201f0e7 udf      #0x12
+c08f4978: b05f10ee mrc      p15, #0, r5, c0, c0, #5
+c08f497c: 5554e3e7 ubfx     r5, r5, #8, #4
+c08f4980: 000055e3 cmp      r5, #0
+c08f4984: 0000000a beq      #0xc08f498c ; tegra_boot_secondary+0x2f4
+c08f4988: f201f0e7 udf      #0x12
+c08f498c: cc309fe5 ldr      r3, [pc, #0xcc] ; literal@c08f4a60=c0df5908 __cpu_logical_map
+c08f4990: 044193e7 ldr      r4, [r3, r4, lsl #2]
+c08f4994: e8309fe5 ldr      r3, [pc, #0xe8] ; literal@c08f4a84=c0e24370 tegra_cpu_power_mask
+c08f4998: 000054e3 cmp      r4, #0
+c08f499c: 1f1084e2 add      r1, r4, #0x1f
+c08f49a0: 002093e5 ldr      r2, [r3]
+c08f49a4: 0410a0a1 movge    r1, r4
+c08f49a8: c112a0e1 asr      r1, r1, #5
+c08f49ac: 1f3004e2 and      r3, r4, #0x1f
+c08f49b0: 012192e7 ldr      r2, [r2, r1, lsl #2]
+c08f49b4: 3233a0e1 lsr      r3, r2, r3
+c08f49b8: 010013e3 tst      r3, #1
+c08f49bc: 0700000a beq      #0xc08f49e0 ; tegra_boot_secondary+0x348
+c08f49c0: 0400a0e1 mov      r0, r4
+c08f49c4: 0110a0e3 mov      r1, #1
+c08f49c8: 4b2eddeb bl       #0xc00402fc ; flowctrl_write_cpu_csr
+c08f49cc: 0400a0e1 mov      r0, r4
+c08f49d0: 1213a0e3 mov      r1, #0x48000000
+c08f49d4: 532eddeb bl       #0xc0040328 ; flowctrl_write_cpu_halt
+c08f49d8: 0500a0e1 mov      r0, r5
+c08f49dc: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f49e0: 000054e3 cmp      r4, #0
+c08f49e4: 08408412 addne    r4, r4, #8
+c08f49e8: 014c8413 orrne    r4, r4, #0x100
+c08f49ec: 0e410003 movweq   r4, #0x10e
+c08f49f0: 4ff07ff5 dsb      sy
+c08f49f4: ff3f0ee3 movw     r3, #0xefff
+c08f49f8: c03d4fe3 movt     r3, #0xfdc0
+c08f49fc: cf4b03e5 str      r4, [r3, #-0xbcf]
+c08f4a00: 0000a0e3 mov      r0, #0
+c08f4a04: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f4a08: 0000e0e3 mvn      r0, #0
+c08f4a0c: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f4a10: 1500e0e3 mvn      r0, #0x15
+c08f4a14: f880bde8 pop      {r3, r4, r5, r6, r7, pc}
+c08f4a18: 0400a0e1 mov      r0, r4
+c08f4a1c: 33ff2fe1 blx      r3
+c08f4a20: c8ffffea b        #0xc08f4948 ; tegra_boot_secondary+0x2b0
+c08f4a24: 0400a0e1 mov      r0, r4
+c08f4a28: 33ff2fe1 blx      r3
+c08f4a2c: b5ffffea b        #0xc08f4908 ; tegra_boot_secondary+0x270
+c08f4a30: 50009fe5 ldr      r0, [pc, #0x50] ; literal@c08f4a88=c0b86450 activity_stats_fops+0x173a38
+c08f4a34: afcbdceb bl       #0xc00278f8 ; tegra_get_clock_by_name
+c08f4a38: 0060a0e1 mov      r6, r0
+c08f4a3c: 48009fe5 ldr      r0, [pc, #0x48] ; literal@c08f4a8c=c0b84a94 activity_stats_fops+0x17207c
+c08f4a40: accbdceb bl       #0xc00278f8 ; tegra_get_clock_by_name
+c08f4a44: 000056e3 cmp      r6, #0
+c08f4a48: 00005013 cmpne    r0, #0
+c08f4a4c: 0050a0e1 mov      r5, r0
+c08f4a50: 0000a013 movne    r0, #0
+c08f4a54: 0100a003 moveq    r0, #1
+c08f4a58: ecffff0a beq      #0xc08f4a10 ; tegra_boot_secondary+0x378
+c08f4a5c: 3bffffea b        #0xc08f4750 ; tegra_boot_secondary+0xb8
+c08f4a60: 0859dfc0 .word    0xc0df5908 ; data __cpu_logical_map
+c08f4a64: e046dfc0 .word    0xc0df46e0 ; data loops_per_jiffy
+c08f4a68: 7c27fdc0 .word    0xc0fd277c ; data preset_lpj
+c08f4a6c: 7486fdc0 .word    0xc0fd8674 ; data number_of_cores
+c08f4a70: a833fdc0 .word    0xc0fd33a8 ; data tegra_cpu_car_ops
+c08f4a74: 1095b8c0 .word    0xc0b89510 ; data 
+c08f4a78: 48b4dec0 .word    0xc0deb448 ; data tegra_cpu_init_bits
+c08f4a7c: c080dbc0 .word    0xc0db80c0 ; data jiffies/jiffies_64
+c08f4a80: d4c9f4c0 .word    0xc0f4c9d4 ; data arm_delay_ops
+c08f4a84: 7043e2c0 .word    0xc0e24370 ; data tegra_cpu_power_mask
+c08f4a88: 5064b8c0 .word    0xc0b86450 ; data 
+c08f4a8c: 944ab8c0 .word    0xc0b84a94 ; data 
+
+tegra11x_power_up_cpu ABSENT
+  No retained snippet.
+
+tegra_cpu_reset_handler_init 0xc0d32384
+  extent=96 bytes, sha256=4367df05bd553345c5d982ec26805b1a34e29f5b4a0a9855afc1ec73ba119bad
+c0d32384: 48109fe5 ldr      r1, [pc, #0x48] ; literal@c0d323d4=c090ee5c cpu_present_mask
+c0d32388: 012aa0e3 mov      r2, #0x1000
+c0d3238c: 08402de9 push     {r3, lr}
+c0d32390: 002044e3 movt     r2, #0x4000
+c0d32394: 00e091e5 ldr      lr, [r1]
+c0d32398: 38309fe5 ldr      r3, [pc, #0x38] ; literal@c0d323d8=c0904340 __tegra_cpu_reset_handler_data
+c0d3239c: 38c09fe5 ldr      ip, [pc, #0x38] ; literal@c0d323dc=c08f4af4 tegra_secondary_startup
+c0d323a0: 00e09ee5 ldr      lr, [lr]
+c0d323a4: 2c1083e2 add      r1, r3, #0x2c
+c0d323a8: 0300a0e1 mov      r0, r3
+c0d323ac: 142083e5 str      r2, [r3, #0x14]
+c0d323b0: 81c48ce2 add      ip, ip, #0x81000000
+c0d323b4: 00e083e5 str      lr, [r3]
+c0d323b8: 0cc083e5 str      ip, [r3, #0xc]
+c0d323bc: 1cc09fe5 ldr      ip, [pc, #0x1c] ; literal@c0d323e0=c0904180 tegra_resume
+c0d323c0: 81c48ce2 add      ip, ip, #0x81000000
+c0d323c4: 10c083e5 str      ip, [r3, #0x10]
+c0d323c8: 59becbeb bl       #0xc0021d34 ; v7_coherent_kern_range/v7_coherent_user_range
+c0d323cc: 0840bde8 pop      {r3, lr}
+c0d323d0: 3862ccea b        #0xc004acb8 ; tegra_cpu_reset_handler_enable
+c0d323d4: 5cee90c0 .word    0xc090ee5c ; data cpu_present_mask
+c0d323d8: 404390c0 .word    0xc0904340 ; data __tegra_cpu_reset_handler_data
+c0d323dc: f44a8fc0 .word    0xc08f4af4 ; data tegra_secondary_startup
+c0d323e0: 804190c0 .word    0xc0904180 ; data tegra_resume
+
+tegra_cpu_reset_handler_enable 0xc004acb8
+  extent=124 bytes, sha256=e92db955c67f32fa8392cef875531b2ae37b8f9875060a1f00971ee42f067103
+c004acb8: 70402de9 push     {r4, r5, r6, lr}
+c004acbc: 04e02de5 str      lr, [sp, #-4]!
+c004acc0: c710ffeb bl       #0xc000efe4 ; __gnu_mcount_nc
+c004acc4: 58409fe5 ldr      r4, [pc, #0x58] ; literal@c004ad24=c0fd8678 is_enabled
+c004acc8: 0050d4e5 ldrb     r5, [r4]
+c004accc: 000055e3 cmp      r5, #0
+c004acd0: 0500001a bne      #0xc004acec ; tegra_cpu_reset_handler_enable+0x34
+c004acd4: 4c609fe5 ldr      r6, [pc, #0x4c] ; literal@c004ad28=c0904280 __tegra_cpu_reset_handler/__tegra_cpu_reset_handler_start
+c004acd8: 4c209fe5 ldr      r2, [pc, #0x4c] ; literal@c004ad2c=c0904380 __tegra_cpu_reset_handler_end
+c004acdc: 022066e0 rsb      r2, r6, r2
+c004ace0: 010b52e3 cmp      r2, #0x400
+c004ace4: 010000da ble      #0xc004acf0 ; tegra_cpu_reset_handler_enable+0x38
+c004ace8: f201f0e7 udf      #0x12
+c004acec: f201f0e7 udf      #0x12
+c004acf0: 0610a0e1 mov      r1, r6
+c004acf4: 0000a0e3 mov      r0, #0
+c004acf8: 600d4fe3 movt     r0, #0xfd60
+c004acfc: efa909eb bl       #0xc02b54c0 ; memcpy
+c004ad00: 28109fe5 ldr      r1, [pc, #0x28] ; literal@c004ad30=00904280 
+c004ad04: 0100a0e3 mov      r0, #1
+c004ad08: 0520a0e1 mov      r2, r5
+c004ad0c: 000248e3 movt     r0, #0x8200
+c004ad10: 011066e0 rsb      r1, r6, r1
+c004ad14: 504419eb bl       #0xc069be5c ; tegra_sm_generic
+c004ad18: 0130a0e3 mov      r3, #1
+c004ad1c: 0030c4e5 strb     r3, [r4]
+c004ad20: 7080bde8 pop      {r4, r5, r6, pc}
+c004ad24: 7886fdc0 .word    0xc0fd8678 ; data is_enabled
+c004ad28: 804290c0 .word    0xc0904280 ; data __tegra_cpu_reset_handler/__tegra_cpu_reset_handler_start
+c004ad2c: 804390c0 .word    0xc0904380 ; data __tegra_cpu_reset_handler_end
+c004ad30: 80429000 .word    0x00904280 ; data 
+
+tegra_sm_generic 0xc069be5c
+  extent=16 bytes, sha256=a4ab7a56bc27182f2f4dcc898463090702cb35ea49dc417fbf8727b7af9b4d24
+c069be5c: 04e02de5 str      lr, [sp, #-4]!
+c069be60: 5fcce5eb bl       #0xc000efe4 ; __gnu_mcount_nc
+c069be64: 700060e1 smc      #0
+c069be68: 1eff2fe1 bx       lr
+
+__generic_smc ABSENT
+  No retained snippet.
+
+tegra_secondary_startup 0xc08f4af4
+  extent=8 bytes, sha256=1c2d782c402f4b6f12fecd7ce6f05356791f861c6624386cf1d5accfe5b33ce0
+c08f4af4: bb3d00eb bl       #0xc09041e8 ; tegra_resume_timestamps_end/__invalidate_cpu_state
+c08f4af8: c8fbffea b        #0xc08f3a20 ; secondary_startup
+
+__tegra_cpu_reset_handler_start 0xc0904280
+  extent=68 bytes, sha256=94ecdc51f58ddf2de1fce91a94750a759bee8ff11c52581967985b42f86dcaf9
+c0904280: b0af10ee mrc      p15, #0, sl, c0, c0, #5
+c0904284: 03a00ae2 and      sl, sl, #3
+c0904288: 01b0a0e3 mov      fp, #1
+c090428c: 1bbaa0e1 lsl      fp, fp, sl
+c0904290: a8c08fe2 add      ip, pc, #0xa8
+c0904294: 00709ce5 ldr      r7, [ip]
+c0904298: 0b0017e1 tst      r7, fp
+c090429c: 1500000b bleq     #0xc09042f8 ; __die
+c09042a0: 04809ce5 ldr      r8, [ip, #4]
+c09042a4: 0b0018e1 tst      r8, fp
+c09042a8: 0500000a beq      #0xc09042c4 ; __is_not_lp1
+c09042ac: 00005ae3 cmp      sl, #0
+c09042b0: 1000001a bne      #0xc09042f8 ; __die
+c09042b4: 14e09ce5 ldr      lr, [ip, #0x14]
+c09042b8: 00005ee3 cmp      lr, #0
+c09042bc: 0d00000b bleq     #0xc09042f8 ; __die
+c09042c0: 1eff2fe1 bx       lr
+
+__tegra_cpu_reset_handler 0xc0904280
+  extent=68 bytes, sha256=94ecdc51f58ddf2de1fce91a94750a759bee8ff11c52581967985b42f86dcaf9
+c0904280: b0af10ee mrc      p15, #0, sl, c0, c0, #5
+c0904284: 03a00ae2 and      sl, sl, #3
+c0904288: 01b0a0e3 mov      fp, #1
+c090428c: 1bbaa0e1 lsl      fp, fp, sl
+c0904290: a8c08fe2 add      ip, pc, #0xa8
+c0904294: 00709ce5 ldr      r7, [ip]
+c0904298: 0b0017e1 tst      r7, fp
+c090429c: 1500000b bleq     #0xc09042f8 ; __die
+c09042a0: 04809ce5 ldr      r8, [ip, #4]
+c09042a4: 0b0018e1 tst      r8, fp
+c09042a8: 0500000a beq      #0xc09042c4 ; __is_not_lp1
+c09042ac: 00005ae3 cmp      sl, #0
+c09042b0: 1000001a bne      #0xc09042f8 ; __die
+c09042b4: 14e09ce5 ldr      lr, [ip, #0x14]
+c09042b8: 00005ee3 cmp      lr, #0
+c09042bc: 0d00000b bleq     #0xc09042f8 ; __die
+c09042c0: 1eff2fe1 bx       lr
+
+__tegra_cpu_reset_handler_data 0xc0904340
+  extent=64 bytes, sha256=89553a5a14d48aa0d46ad841fa1d64ee59af4c92ed01e46a22d491108f514121
+c0904340: 00000000 .word    0x00000000 ; data 
+c0904344: 00000000 .word    0x00000000 ; data 
+c0904348: 00000000 .word    0x00000000 ; data 
+c090434c: 00000000 .word    0x00000000 ; data 
+c0904350: 00000000 .word    0x00000000 ; data 
+c0904354: 00000000 .word    0x00000000 ; data 
+c0904358: 00000000 .word    0x00000000 ; data 
+c090435c: 00000000 .word    0x00000000 ; data 
+c0904360: 00000000 .word    0x00000000 ; data 
+c0904364: 00000000 .word    0x00000000 ; data 
+c0904368: 00000000 .word    0x00000000 ; data 
+c090436c: 00f020e3 .word    0xe320f000 ; data 
+c0904370: 00f020e3 .word    0xe320f000 ; data 
+c0904374: 00f020e3 .word    0xe320f000 ; data 
+c0904378: 00f020e3 .word    0xe320f000 ; data 
+c090437c: 00f020e3 .word    0xe320f000 ; data 
+
+__is_not_lp1 0xc09042c4
+  extent=28 bytes, sha256=2076b3dbaffd3890c79a9583364767866681f4abe8c89712be6730141f4a8f14
+c09042c4: 08909ce5 ldr      sb, [ip, #8]
+c09042c8: 0b0019e1 tst      sb, fp
+c09042cc: 0300000a beq      #0xc09042e0 ; __is_not_lp2
+c09042d0: 10e09ce5 ldr      lr, [ip, #0x10]
+c09042d4: 00005ee3 cmp      lr, #0
+c09042d8: 0600000b bleq     #0xc09042f8 ; __die
+c09042dc: 1eff2fe1 bx       lr
+
+__is_not_lp2 0xc09042e0
+  extent=24 bytes, sha256=dd319a25299432c16181144da871041c538d2dfd09832e2a7dcfcd74704d6250
+c09042e0: 00005ae3 cmp      sl, #0
+c09042e4: 0300000b bleq     #0xc09042f8 ; __die
+c09042e8: 0ce09ce5 ldr      lr, [ip, #0xc]
+c09042ec: 00005ee3 cmp      lr, #0
+c09042f0: 0000000b bleq     #0xc09042f8 ; __die
+c09042f4: 1eff2fe1 bx       lr
+
+__die 0xc09042f8
+  extent=72 bytes, sha256=5c4cbf6b4bfa45689f84a29e4c48fd9e8944ba74e8bed79067b7262cfca6b6fd
+c09042f8: 04e04ee2 sub      lr, lr, #4
+c09042fc: 00740ee3 movw     r7, #0xe400
+c0904300: 007047e3 movt     r7, #0x7000
+c0904304: 40e187e5 str      lr, [r7, #0x140]
+c0904308: 007006e3 movw     r7, #0x6000
+c090430c: 007046e3 movt     r7, #0x6000
+c0904310: 006000e3 movw     r6, #0
+c0904314: 006047e3 movt     r6, #0x7000
+c0904318: 040896e5 ldr      r0, [r6, #0x804]
+c090431c: ff0c00e2 and      r0, r0, #0xff00
+c0904320: 020a50e3 cmp      r0, #0x2000
+c0904324: ffffff1a bne      #0xc0904328 ; __die+0x30
+c0904328: feffffea b        #0xc0904328 ; __die+0x30
+c090432c: 00f020e3 nop      
+c0904330: 00f020e3 nop      
+c0904334: 00f020e3 nop      
+c0904338: 00f020e3 nop      
+c090433c: 00f020e3 nop      
+
+__invalidate_cpu_state 0xc09041e8
+  extent=44 bytes, sha256=fc84d6665394ecad92f7fb0e2738c0be0657fe6dfcf14ae53d71d05cdad17fe0
+c09041e8: 1ff07ff5 clrex    
+c09041ec: 0000a0e3 mov      r0, #0
+c09041f0: 300f01ee mcr      p15, #0, r0, c1, c0, #1
+c09041f4: 6ff07ff5 isb      sy
+c09041f8: 100f10ee mrc      p15, #0, r0, c0, c0, #0
+c09041fc: 5012fbe7 ubfx     r1, r0, #4, #0x1c
+c0904200: 0f08a0e3 mov      r0, #0xf0000
+c0904204: 0010c1e1 bic      r1, r1, r0
+c0904208: 70019fe5 ldr      r0, [pc, #0x170] ; literal@c0904380=0410fc09 
+c090420c: 000031e1 teq      r1, r0
+c0904210: 0300000a beq      #0xc0904224 ; cortex_a9
+
+__enable_i_cache_branch_pred 0xc0904214
+  extent=16 bytes, sha256=9d7dc8bb265bbbe4764619a6a0a846940577529580a941c144d7af881ad0f7ca
+c0904214: 100f11ee mrc      p15, #0, r0, c1, c0, #0
+c0904218: 060b80e3 orr      r0, r0, #0x1800
+c090421c: 100f01ee mcr      p15, #0, r0, c1, c0, #0
+c0904220: 0ef0a0e1 mov      pc, lr
+
+secondary_startup 0xc08f3a20
+  extent=108 bytes, sha256=4f2caa799e68920db3d17d23750e58eef4f040073dec6ca02e5de51515291ec4
+c08f3a20: c39adceb bl       #0xc001a534 ; __hyp_stub_install_secondary
+c08f3a24: 00900fe1 mrs      sb, apsr
+c08f3a28: 1a9029e2 eor      sb, sb, #0x1a
+c08f3a2c: 1f0019e3 tst      sb, #0x1f
+c08f3a30: 1f90c9e3 bic      sb, sb, #0x1f
+c08f3a34: d39089e3 orr      sb, sb, #0xd3
+c08f3a38: 0400001a bne      #0xc08f3a50 ; secondary_startup+0x30
+c08f3a3c: 019c89e3 orr      sb, sb, #0x100
+c08f3a40: 0ce08fe2 add      lr, pc, #0xc
+c08f3a44: 09f06fe1 msr      spsr_fsxc, sb
+c08f3a48: 0ef32ee1 msr      elr_hyp, lr
+c08f3a4c: 6e0060e1 eret     
+c08f3a50: 09f021e1 msr      cpsr_c, sb
+c08f3a54: 109f10ee mrc      p15, #0, sb, c0, c0, #0
+c08f3a58: 180000eb bl       #0xc08f3ac0 ; __lookup_processor_type
+c08f3a5c: 05a0b0e1 movs     sl, r5
+c08f3a60: 7000a003 moveq    r0, #0x70
+c08f3a64: 2600000a beq      #0xc08f3b04 ; __error/__error_p
+c08f3a68: 28408fe2 add      r4, pc, #0x28
+c08f3a6c: a01094e8 ldm      r4, {r5, r7, ip}
+c08f3a70: 05e044e0 sub      lr, r4, r5
+c08f3a74: 0e4097e7 ldr      r4, [r7, lr]
+c08f3a78: 047087e2 add      r7, r7, #4
+c08f3a7c: 0e8097e7 ldr      r8, [r7, lr]
+c08f3a80: 1ce08fe2 add      lr, pc, #0x1c
+c08f3a84: 0cd0a0e1 mov      sp, ip
+c08f3a88: 10f08ae2 add      pc, sl, #0x10
+
+flowctrl_write_cpu_csr 0xc00402fc
+  extent=44 bytes, sha256=476542893704cfd829dcd63a6b70d2c9a83773b7c71a2ebf5b8d93d4b46fcf43
+c00402fc: 04e02de5 str      lr, [sp, #-4]!
+c0040300: 373bffeb bl       #0xc000efe4 ; __gnu_mcount_nc
+c0040304: 103d0fe3 movw     r3, #0xfd10
+c0040308: e0304ce3 movt     r3, #0xc0e0
+c004030c: 0030d3e7 ldrb     r3, [r3, r0]
+c0040310: 973743e2 sub      r3, r3, #0x25c0000
+c0040314: 393a43e2 sub      r3, r3, #0x39000
+c0040318: 001083e5 str      r1, [r3]
+c004031c: 4ff07ff5 dsb      sy
+c0040320: 002093e5 ldr      r2, [r3]
+c0040324: 1eff2fe1 bx       lr
+
+flowctrl_write_cpu_halt 0xc0040328
+  extent=48 bytes, sha256=29ee77e9924ecd2814ec1f35098da99ac1a3488541e57d18c37918377fdc3bf0
+c0040328: 04e02de5 str      lr, [sp, #-4]!
+c004032c: 2c3bffeb bl       #0xc000efe4 ; __gnu_mcount_nc
+c0040330: 103d0fe3 movw     r3, #0xfd10
+c0040334: e0304ce3 movt     r3, #0xc0e0
+c0040338: 000083e0 add      r0, r3, r0
+c004033c: 0430d0e5 ldrb     r3, [r0, #4]
+c0040340: 973743e2 sub      r3, r3, #0x25c0000
+c0040344: 393a43e2 sub      r3, r3, #0x39000
+c0040348: 001083e5 str      r1, [r3]
+c004034c: 4ff07ff5 dsb      sy
+c0040350: 002093e5 ldr      r2, [r3]
+c0040354: 1eff2fe1 bx       lr
+
+flowctrl_offset_cpu_csr 0xc0e0fd10
+  extent=4 bytes, sha256=88175fb3f1d68ce43a9ba1bb61cd5a2416cc7955222c8ed7f7e5f4ea18c8c2f3
+c0e0fd10: 08182028 .word    0x28201808 ; data 
+
+flowctrl_offset_halt_cpu 0xc0e0fd14
+  extent=4 bytes, sha256=7b5c9207937ff044eea8abc00ebdcdaf525d4c65caf36121c89b5903183c5607
+c0e0fd14: 00141c24 .word    0x241c1400 ; data 
+
+tegra_io_desc 0xc0d83584
+  extent=160 bytes, sha256=ce4cdb185c3096a333bbc57ca34a1c36470b67dacb6bb785b66a2878c7757742
+c0d83584: 0000a0fd .word    0xfda00000 ; data 
+c0d83588: 00000600 .word    0x00060000 ; data 
+c0d8358c: 00001000 .word    0x00100000 ; data 
+c0d83590: 00000000 .word    0x00000000 ; data 
+c0d83594: 0000c0fd .word    0xfdc00000 ; data 
+c0d83598: 00000700 .word    0x00070000 ; data 
+c0d8359c: 00004000 .word    0x00400000 ; data 
+c0d835a0: 00000000 .word    0x00000000 ; data 
+c0d835a4: 000080fd .word    0xfd800000 ; data 
+c0d835a8: 00000500 .word    0x00050000 ; data 
+c0d835ac: 00001000 .word    0x00100000 ; data 
+c0d835b0: 00000000 .word    0x00000000 ; data 
+c0d835b4: 000060fd .word    0xfd600000 ; data 
+c0d835b8: 00000400 .word    0x00040000 ; data 
+c0d835bc: 00000400 .word    0x00040000 ; data 
+c0d835c0: 00000000 .word    0x00000000 ; data 
+c0d835c4: 000040fe .word    0xfe400000 ; data 
+c0d835c8: 00400500 .word    0x00054000 ; data 
+c0d835cc: 00008000 .word    0x00800000 ; data 
+c0d835d0: 00000000 .word    0x00000000 ; data 
+c0d835d4: 000000fe .word    0xfe000000 ; data 
+c0d835d8: 00d00700 .word    0x0007d000 ; data 
+c0d835dc: 00001000 .word    0x00100000 ; data 
+c0d835e0: 00000000 .word    0x00000000 ; data 
+c0d835e4: 000020fe .word    0xfe200000 ; data 
+c0d835e8: 00800700 .word    0x00078000 ; data 
+c0d835ec: 00001000 .word    0x00100000 ; data 
+c0d835f0: 00000000 .word    0x00000000 ; data 
+c0d835f4: 000040fd .word    0xfd400000 ; data 
+c0d835f8: 00c00700 .word    0x0007c000 ; data 
+c0d835fc: 00001000 .word    0x00100000 ; data 
+c0d83600: 00000000 .word    0x00000000 ; data 
+c0d83604: 000040fc .word    0xfc400000 ; data 
+c0d83608: 00700500 .word    0x00057000 ; data 
+c0d8360c: 00000001 .word    0x01000000 ; data 
+c0d83610: 00000000 .word    0x00000000 ; data 
+c0d83614: 000040fb .word    0xfb400000 ; data 
+c0d83618: 00800500 .word    0x00058000 ; data 
+c0d8361c: 00000001 .word    0x01000000 ; data 
+c0d83620: 00000000 .word    0x00000000 ; data 

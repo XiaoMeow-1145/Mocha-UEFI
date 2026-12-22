@@ -1,0 +1,49 @@
+; Offline development candidate only. No class/display interfaces, filters or install hooks.
+[Version]
+Signature="$WINDOWS NT$"
+Class=System
+ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
+Provider=%Provider%
+DriverVer=03/01/2017,0.1.0.0
+
+[Manufacturer]
+%Provider%=Models,NTarm.10.0
+
+[Models.NTarm.10.0]
+%Device%=Gate,ACPI\MOCH0016
+
+[Gate.NT]
+CopyFiles=Gate.Files
+
+[Gate.NT.Services]
+AddService=MochaGpuGate,0x00000002,Gate.Service
+
+[Gate.Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\MochaGpuGate.sys
+
+[Gate.NT.Wdf]
+KmdfService=MochaGpuGate,Gate.Wdf
+
+[Gate.Wdf]
+KmdfLibraryVersion=1.21
+
+[DestinationDirs]
+Gate.Files=12
+
+[Gate.Files]
+MochaGpuGate.sys
+
+[SourceDisksNames]
+1=%Media%
+
+[SourceDisksFiles]
+MochaGpuGate.sys=1
+
+[Strings]
+Provider="Mocha development"
+Device="Mocha GK20A resource gate (no graphics interface)"
+Media="Mocha GK20A offline development files"

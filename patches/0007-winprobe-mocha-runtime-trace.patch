@@ -1,0 +1,268 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2315,6 +2315,16 @@
+ 	  The EFI memory map reserves the active scanout pages for
+ 	  continued use after ExitBootServices().
+ 
++config MOCHA_WINPROBE_RUNTIME_TRACE
++	bool "Mark Mocha EFI runtime checkpoints on the LCD"
++	depends on MOCHA_WINPROBE_FB32 && !EFI_GRUB_ARM32_WORKAROUND
++	help
++	  Draw firmware checkpoints directly into the reserved framebuffer
++	  as the boot loader exits boot services and sets its runtime map.
++	  The marks use the packed 32-bit Mocha GOP framebuffer. The
++	  firmware skips them when the framebuffer does not have an
++	  identity mapping in the caller's active address space.
++
+ config CMD_BUTTON
+ 	bool "button"
+ 	depends on BUTTON
+diff --git a/include/efi_loader.h b/include/efi_loader.h
+--- a/include/efi_loader.h
++++ b/include/efi_loader.h
+@@ -654,6 +654,18 @@
+ void efi_core_remove_debug_image_info_entry(efi_handle_t image_handle);
+ /* efi_runtime_detach() - detach unimplemented runtime functions */
+ void efi_runtime_detach(void);
++
++enum winprobe_runtime_stage {
++	WINPROBE_EBS_OK,
++	WINPROBE_SVAM_ENTER,
++	WINPROBE_SVAM_RELOCATE,
++	WINPROBE_SVAM_OK,
++	WINPROBE_SVAM_ERROR,
++	WINPROBE_IMAGE_RETURN,
++};
++
++void winprobe_runtime_trace_init(efi_physical_addr_t base, u32 width, u32 height);
++void winprobe_runtime_trace_mark(enum winprobe_runtime_stage stage);
+ /* efi_convert_pointer() - convert pointer to virtual address */
+ efi_status_t EFIAPI efi_convert_pointer(efi_uintn_t debug_disposition,
+ 					void **address);
+diff --git a/lib/efi_loader/Makefile b/lib/efi_loader/Makefile
+--- a/lib/efi_loader/Makefile
++++ b/lib/efi_loader/Makefile
+@@ -44,6 +44,7 @@
+ obj-y += efi_memory.o
+ obj-y += efi_root_node.o
+ obj-y += efi_runtime.o
++obj-$(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE) += winprobe_runtime_trace.o
+ obj-y += efi_setup.o
+ obj-y += efi_string.o
+ obj-$(CONFIG_EFI_UNICODE_COLLATION_PROTOCOL2) += efi_unicode_collation.o
+diff --git a/lib/efi_loader/efi_gop.c b/lib/efi_loader/efi_gop.c
+--- a/lib/efi_loader/efi_gop.c
++++ b/lib/efi_loader/efi_gop.c
+@@ -577,6 +577,8 @@
+ 	gopobj->bpix = bpix;
+ 	gopobj->fb = map_sysmem(fb_base, fb_size);
+ 	gopobj->vdev = vdev;
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_init(fb_base, col, row);
+ 
+ 	return EFI_SUCCESS;
+ }
+diff --git a/lib/efi_loader/efi_boottime.c b/lib/efi_loader/efi_boottime.c
+--- a/lib/efi_loader/efi_boottime.c
++++ b/lib/efi_loader/efi_boottime.c
+@@ -2181,6 +2181,9 @@
+ 		return;
+ 	}
+ 
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_IMAGE_RETURN);
++
+ 	/* Only attempt console output in the same physical execution state. */
+ 	cpsr = get_cpsr();
+ 	if ((cpsr & MODE_MASK) == SVC_MODE &&
+@@ -2320,7 +2323,10 @@
+ 		printf("WINPROBE ExitBootServices = 0x%016llx\n",
+ 		       (unsigned long long)ret);
+ 
+-	return EFI_EXIT(ret);
++	ret = EFI_EXIT(ret);
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE) && ret == EFI_SUCCESS)
++		winprobe_runtime_trace_mark(WINPROBE_EBS_OK);
++	return ret;
+ }
+ 
+ /**
+diff --git a/lib/efi_loader/efi_runtime.c b/lib/efi_loader/efi_runtime.c
+--- a/lib/efi_loader/efi_runtime.c
++++ b/lib/efi_loader/efi_runtime.c
+@@ -813,19 +813,22 @@
+ 			uint32_t descriptor_version,
+ 			struct efi_mem_desc *virtmap)
+ {
+-	efi_uintn_t n = memory_map_size / descriptor_size;
+-	efi_uintn_t i;
+-	efi_status_t ret = EFI_INVALID_PARAMETER;
+-	int rt_code_sections = 0;
+-	struct efi_event *event;
+-
+-	EFI_ENTRY("%zx %zx %x %p", memory_map_size, descriptor_size,
+-		  descriptor_version, virtmap);
+-
+-	if (descriptor_version != EFI_MEMORY_DESCRIPTOR_VERSION ||
+-	    descriptor_size < sizeof(struct efi_mem_desc))
+-		goto out;
+-
++	efi_uintn_t n, i;
++	efi_status_t ret = EFI_INVALID_PARAMETER;
++	int rt_code_sections = 0;
++	struct efi_event *event;
++
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++		winprobe_runtime_trace_mark(WINPROBE_SVAM_ENTER);
++
++	EFI_ENTRY("%zx %zx %x %p", memory_map_size, descriptor_size,
++		  descriptor_version, virtmap);
++
++	if (descriptor_version != EFI_MEMORY_DESCRIPTOR_VERSION ||
++	    descriptor_size < sizeof(struct efi_mem_desc))
++		goto out;
++
++	n = memory_map_size / descriptor_size;
+ 	efi_virtmap = virtmap;
+ 	efi_descriptor_size = descriptor_size;
+ 	efi_descriptor_count = n;
+@@ -907,15 +910,24 @@
+ 			ulong new_offset = map->virtual_start -
+ 					   map->physical_start + gd->relocaddr;
+ 
+-			efi_relocate_runtime_table(new_offset);
+-			efi_runtime_relocate(new_offset, map);
+-			ret = EFI_SUCCESS;
+-			goto out;
+-		}
+-	}
+-
+-out:
+-	return EFI_EXIT(ret);
++			if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
++				winprobe_runtime_trace_mark(WINPROBE_SVAM_RELOCATE);
++			efi_relocate_runtime_table(new_offset);
++			efi_runtime_relocate(new_offset, map);
++			ret = EFI_SUCCESS;
++			goto out;
++		}
++	}
++
++out:
++	ret = EFI_EXIT(ret);
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE)) {
++		if (ret == EFI_SUCCESS)
++			winprobe_runtime_trace_mark(WINPROBE_SVAM_OK);
++		else
++			winprobe_runtime_trace_mark(WINPROBE_SVAM_ERROR);
++	}
++	return ret;
+ }
+ 
+ /**
+diff --git a/lib/efi_loader/winprobe_runtime_trace.c b/lib/efi_loader/winprobe_runtime_trace.c
+new file mode 100644
+--- /dev/null
++++ b/lib/efi_loader/winprobe_runtime_trace.c
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: GPL-2.0+
++#include <asm/io.h>
++#include <asm/proc-armv/ptrace.h>
++#include <asm/system.h>
++#include <efi_loader.h>
++#include <linux/sizes.h>
++
++#define TRACE_X		32
++#define TRACE_Y		192
++#define TRACE_STEP	64
++#define TRACE_WIDTH	32
++#define TRACE_HEIGHT	24
++
++/* Keep the geometry in memory reserved for EFI runtime services. */
++static __efi_runtime_data struct {
++	uintptr_t base;
++	u32 stride;
++	bool armed;
++} trace_fb;
++
++void winprobe_runtime_trace_init(efi_physical_addr_t base, u32 width, u32 height)
++{
++	if (base > ULONG_MAX || !IS_ALIGNED(base, SZ_4K) ||
++	    !IS_ALIGNED(width, TRACE_WIDTH) ||
++	    width < TRACE_X + TRACE_STEP * WINPROBE_IMAGE_RETURN + TRACE_WIDTH ||
++	    height < TRACE_Y + TRACE_HEIGHT)
++		return;
++
++	trace_fb.base = base;
++	trace_fb.stride = width * sizeof(u32);
++}
++
++/* Winload can call the first runtime service under its own page tables. */
++static bool winprobe_fb_identity_writable(uintptr_t address)
++{
++	u32 ttbcr, saved_par, par, mask;
++
++	if (!(get_cr() & CR_M))
++		return true;
++
++	asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r" (ttbcr));
++	if (ttbcr & BIT(31))
++		return false;
++
++	/* ATS1CPW translates a privileged write without issuing one. */
++	asm volatile("mrc p15, 0, %0, c7, c4, 0\n\t"
++		     "mcr p15, 0, %2, c7, c8, 1\n\t"
++		     "isb\n\t"
++		     "mrc p15, 0, %1, c7, c4, 0\n\t"
++		     "mcr p15, 0, %0, c7, c4, 0\n\t"
++		     "isb"
++		     : "=&r" (saved_par), "=&r" (par)
++		     : "r" (address) : "memory");
++	if (par & BIT(0))
++		return false;
++
++	/* A short-descriptor supersection reports PA[31:24]. */
++	mask = par & BIT(1) ? GENMASK(31, 24) : GENMASK(31, 12);
++	return !((par ^ address) & mask);
++}
++
++void winprobe_runtime_trace_mark(enum winprobe_runtime_stage stage)
++{
++	static const u32 colours[] = {
++		[WINPROBE_EBS_OK] = 0xffffffff,
++		[WINPROBE_SVAM_ENTER] = 0xff00ffff,
++		[WINPROBE_SVAM_RELOCATE] = 0xffffb000,
++		[WINPROBE_SVAM_OK] = 0xff40ff40,
++		[WINPROBE_SVAM_ERROR] = 0xffff3030,
++		[WINPROBE_IMAGE_RETURN] = 0xfff040f0,
++	};
++	uintptr_t origin;
++	int y, x;
++
++	if (!trace_fb.base || (stage != WINPROBE_EBS_OK && !trace_fb.armed) ||
++	    (get_cpsr() & MODE_MASK) != SVC_MODE)
++		return;
++
++	origin = trace_fb.base + TRACE_Y * trace_fb.stride +
++		 (TRACE_X + stage * TRACE_STEP) * sizeof(u32);
++	/* Check every row before changing any pixel. Each row fits in one page. */
++	for (y = 0; y < TRACE_HEIGHT; ++y)
++		if (!winprobe_fb_identity_writable(origin + y * trace_fb.stride))
++			return;
++
++	for (y = 0; y < TRACE_HEIGHT; ++y) {
++		uintptr_t address = origin + y * trace_fb.stride;
++		u32 *pixels = (u32 *)address;
++
++		for (x = 0; x < TRACE_WIDTH; ++x)
++			writel_relaxed(colours[stage], pixels + x);
++		/* Clean to PoC for the display controller's noncoherent scanout. */
++		for (x = 0; x < TRACE_WIDTH * sizeof(u32); x += 32)
++			asm volatile("mcr p15, 0, %0, c7, c10, 1"
++				     : : "r" (address + x) : "memory");
++	}
++	asm volatile("dsb sy" : : : "memory");
++	if (stage == WINPROBE_EBS_OK)
++		trace_fb.armed = true;
++}

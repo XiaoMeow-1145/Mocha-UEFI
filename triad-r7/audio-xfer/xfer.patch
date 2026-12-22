@@ -1,0 +1,79 @@
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -400,7 +400,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3347444d; /* "MDG3" */
++    MochaDiag.magic=0x3447444d; /* "MDG4" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -66,6 +66,12 @@
+      * 3 controller busy even after one reset, 4 config load timeout, 5 FIFO flush
+      * timeout, 6 entered, 8 entered after one reset cleared busy. */
+     ULONG busPath, busWait, bus[20];
++    /* I2C messages since MochaDiagBegin: how many were started, how many of those
++     * started with controller register 0x1c bit 8 set, and two of them in full:
++     * xfer[0] the first one, xfer[1] the first one that failed. Each: what
++     * (bit 31 set, length << 20, bit 16 read, address << 8, register), 0x1c and
++     * 0x60 before, last 0x68, 0x1c and 0x60 after, status, polling rounds. */
++    ULONG xferCount, busySeen, xfer[2][8];
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+ VOID MochaDiagBegin(VOID);
+--- a/audio-speaker/tegra.c
++++ b/audio-speaker/tegra.c
+@@ -218,15 +218,33 @@
+     Put(b, Bus, 0x50, n - 1);
+     Put(b, Bus, 0x50, flags);
+ }
++static VOID Note(const ULONG *t, NTSTATUS status)
++{
++    ULONG slot, i;
++    for (slot = 0; slot < 2; slot++) {
++        if (MochaDiag.xfer[slot][0] || (slot && NT_SUCCESS(status))) continue;
++        for (i = 0; i < 8; i++) MochaDiag.xfer[slot][i] = t[i];
++        MochaDiag.xfer[slot][6] = (ULONG)status;
++    }
++}
+ static NTSTATUS Transfer(MOCHA_BOARD *b, UCHAR addr, UCHAR reg,
+                          const UCHAR *write, PUCHAR read, ULONG len)
+ {
+-    ULONG done = 0, total = len + (read ? 0 : 1), i, fifo, irq, words, j, v;
++    ULONG done = 0, total = len + (read ? 0 : 1), i, fifo, irq = 0, words, j, v;
+     ULONG wire = (ULONG)addr << 1;
++    ULONG t[8] = {0};
+     NTSTATUS status = STATUS_IO_TIMEOUT;
+     if (!len || len > 1023) return STATUS_INVALID_BUFFER_SIZE;
+-    if (Reg(b, Bus, 0x1c) & (1u << 8)) return STATUS_DEVICE_BUSY;
+-    if ((Reg(b, Bus, 0x60) & 0xff) != 0x80) return STATUS_DEVICE_NOT_READY;
++    /* Field record 2026-12-22: register 0x1c bit 8 is clear straight after a
++     * controller reset and set again once the controller is configured, before
++     * any message. It is recorded here and no longer refuses or delays a
++     * message; the error bits in 0x68 and the polling limit still end one. */
++    t[0] = 0x80000000u | (len << 20) | (read ? 0x10000u : 0) | ((ULONG)addr << 8) | reg;
++    t[1] = Reg(b, Bus, 0x1c);
++    t[2] = Reg(b, Bus, 0x60);
++    MochaDiag.xferCount++;
++    if (t[1] & (1u << 8)) MochaDiag.busySeen++;
++    if ((t[2] & 0xff) != 0x80) { Note(t, STATUS_DEVICE_NOT_READY); return STATUS_DEVICE_NOT_READY; }
+     Put(b, Bus, 0x68, 0xff);
+     if (read) {
+         Header(b, 1, wire | RESTART);
+@@ -247,10 +265,12 @@
+             }
+             if (!read) Put(b, Bus, 0x50, v);
+         }
+-        if (done == total && (irq & IRQ_DONE) && !(Reg(b, Bus, 0x1c) & 0x100) &&
++        if (done == total && (irq & IRQ_DONE) &&
+             (Reg(b, Bus, 0x60) & 0xff) == 0x80) { status = STATUS_SUCCESS; break; }
+         KeStallExecutionProcessor(2);
+     }
++    t[3] = irq; t[4] = Reg(b, Bus, 0x1c); t[5] = Reg(b, Bus, 0x60); t[7] = i;
++    Note(t, status);
+     Put(b, Bus, 0x68, 0xff);
+     if (!NT_SUCCESS(status)) {
+         /* Abandon a partially transmitted message while the shared lock is held. */

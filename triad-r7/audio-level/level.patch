@@ -1,0 +1,109 @@
+--- a/audio-speaker/board.c
++++ b/audio-speaker/board.c
+@@ -351,11 +351,14 @@
+     NTSTATUS status=STATUS_SUCCESS;
+     BOOLEAN busHeld=FALSE;
+     ULONG previous;
++    ULONGLONG qpc, began;
+     if (!b || next>MOCHA_BOARD_SUSPEND) return STATUS_INVALID_PARAMETER;
+     KeWaitForSingleObject(&b->controls,Executive,KernelMode,FALSE,NULL);
+     MochaDiagBegin();
++    began=KeQueryInterruptTimePrecise(&qpc);
+     previous=b->state;
+     if (next==0 || next==MOCHA_BOARD_SUSPEND) {
++        MochaDiag.stops++;
+         status=Quiesce(b,FALSE);
+         /* A D3/D0 cycle alone must not clear a protection latch. */
+         if (next==MOCHA_BOARD_SUSPEND && b->fault && NT_SUCCESS(status)) status=STATUS_IO_DEVICE_ERROR;
+@@ -372,17 +375,19 @@
+     if (next==3) {
+         BOOLEAN clocked=FALSE;
+         if (!b->started) {
++            MochaDiag.coldStarts++;
+             MochaDiag.step=2; status=MochaSocAvailable(b);
+             if (NT_SUCCESS(status)) { MochaDiag.step=3; status=MochaParkPair(b); }
+             if (NT_SUCCESS(status)) { MochaDiag.step=4; status=MochaSocOn(b); }
+             if (NT_SUCCESS(status)) { MochaDiag.step=5; status=MochaCodecOn(b); }
+             if (NT_SUCCESS(status)) { MochaDiag.step=6; status=StartEngine(b); }
+-        } else { MochaDiag.step=7; ResumeEngine(b); }
++        } else { MochaDiag.resumes++; MochaDiag.step=7; ResumeEngine(b); }
+         if (NT_SUCCESS(status)) { MochaDiag.step=8; status=VerifyProgress(b); clocked=(BOOLEAN)NT_SUCCESS(status); }
+         if (NT_SUCCESS(status)) { MochaDiag.step=9; status=MochaAmpsMute(b,FALSE); }
+         if (NT_SUCCESS(status)) MochaDiag.step=10;
+         MochaDiagSnapshot(b,clocked);
+     } else {
++        MochaDiag.pauses++;
+         status=MochaAmpsMute(b,TRUE);
+         if (NT_SUCCESS(status)) PauseEngine(b);
+     }
+@@ -392,6 +397,7 @@
+     Latch(b,TRUE);
+ done:
+     if (busHeld) MochaBusLeave(b);
++    MochaDiag.elapsed=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
+     MochaDiagSave(b,next==3 ? 1 : 0,next,status);
+     if (b->state!=previous) KeSetEvent(&b->monitorWake,IO_NO_INCREMENT,FALSE);
+     KeReleaseMutex(&b->controls,FALSE);
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -43,8 +43,11 @@
+     return STATUS_IO_TIMEOUT;
+ }
+ 
+-/* 0.5 dB/step. Immutable -48 dB DSP ceiling even with full-scale PCM. */
+-#define TFA_LEVEL 0x6000u
++/* 0.5 dB/step attenuation in bits 15:8. Owner's decision 2026-12-22: no fixed
++ * attenuation (0 dB, the stock driver's register default); loudness follows
++ * the Windows volume applied to the PCM. The amplifier DSP's own speaker
++ * protection (stock speaker model, config and preset) stays enabled. */
++#define TFA_LEVEL 0x0000u
+ #define TFA_MUTE 0x0020u
+ #define TFA_ON   0x0018u /* AMPE and DCA */
+ #define TFA_SWS  0x1000u
+@@ -385,9 +388,9 @@
+ /* ---- Diagnostics only. Reads registers and writes one registry value. ---- */
+ VOID MochaDiagBegin(VOID)
+ {
+-    ULONG seq=MochaDiag.seq;
++    ULONG seq=MochaDiag.seq, a=MochaDiag.coldStarts, b=MochaDiag.resumes, c=MochaDiag.pauses, d=MochaDiag.stops;
+     RtlZeroMemory(&MochaDiag,sizeof(MochaDiag));
+-    MochaDiag.seq=seq;
++    MochaDiag.seq=seq; MochaDiag.coldStarts=a; MochaDiag.resumes=b; MochaDiag.pauses=c; MochaDiag.stops=d;
+ }
+ VOID MochaDiagFail(ULONG file, ULONG line, NTSTATUS status)
+ {
+@@ -432,6 +435,11 @@
+     MochaDiag.snap[n++]=engine && serialClock ? Reg(b,I2s,8) : 0xdead0003u;
+     MochaDiag.snap[n++]=engine && serialClock ? Reg(b,I2s,0x14) : 0xdead0003u;
+     MochaDiag.snaps=n;
++    {
++        static const UCHAR routeRegs[]={0x1a,0x1b,0x1d,0x28,0x2b,0x2f,0x79,0x71};
++        BOOLEAN there=TRUE;
++        for (i=0;i<sizeof(routeRegs);++i) MochaDiag.route[i]=Peek(b,RT,routeRegs[i],&there);
++    }
+     MochaDiag.quiet=0;
+ }
+ /* kind: 0 other state change, 1 RUN request, 2 monitor fault. PASSIVE_LEVEL, controls held. */
+@@ -441,7 +449,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3547444d; /* "MDG5" */
++    MochaDiag.magic=0x3647444d; /* "MDG6" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -77,6 +77,11 @@
+      * pre-enable check, status after the output stage was enabled, last status
+      * of the wait that follows, and that wait's length in ms. */
+     ULONG amp[2][6];
++    /* Codec route registers 0x1a 0x1b 0x1d 0x28 0x2b 0x2f 0x79 0x71 read back
++     * with the snapshot; how long this state request took (100 ns); and
++     * counts since the driver loaded: RUN from stopped, RUN from paused,
++     * pause requests, stop/suspend requests. */
++    ULONG route[8], elapsed, coldStarts, resumes, pauses, stops;
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+ VOID MochaDiagBegin(VOID);

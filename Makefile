@@ -21,6 +21,12 @@ ARM_RELOC_PATCH := $(ROOT)/patches/0003-arm-thumb-mov32-relocation.patch
 WINPROBE_STACK_PATCH := $(ROOT)/patches/0004-winprobe-mocha-early-stack.patch
 WINPROBE_HANDOFF_PATCH := $(ROOT)/patches/0005-winprobe-arm-handoff-diagnostics.patch
 WINPROBE_FB32_PATCH := $(ROOT)/patches/0006-winprobe-mocha-bgra.patch
+WINPROBE_RUNTIME_PATCH := $(ROOT)/patches/0007-winprobe-mocha-runtime-trace.patch
+WINPROBE_RUNTIME_MAP_PATCH := $(ROOT)/patches/0008-winprobe-mocha-resident-runtime-map.patch
+WINPROBE_RUNTIME_FB_PATCH := $(ROOT)/patches/0009-winprobe-mocha-runtime-framebuffer.patch
+QEMU_UC_PATCH := $(ROOT)/patches/0011-qemu-arm32-winprobe-uc-ram.patch
+WINPROBE_GOP_PATH_PATCH := $(ROOT)/patches/0012-winprobe-gop-device-path.patch
+WINPROBE_USB_PATCH := $(ROOT)/patches/0013-winprobe-mocha-usb1.patch
 MOCHA := $(BUILD)/mocha
 QEMU_ARM := $(BUILD)/qemu-arm
 COMMON := $(ROOT)/uefi.config
@@ -31,7 +37,8 @@ BOOTARM := $(SD)/EFI/BOOT/BOOTARM.EFI
 
 WINPROBE_CONFIG := $(ROOT)/winprobe.config
 WINPROBE_EXTRA_CONFIG ?=
-WINPROBE_SOURCES := $(addprefix $(UBOOT)/cmd/,mocha_winprobe.c mocha_winacpi.c mocha_winacpi.h)
+WINPROBE_SOURCES := $(addprefix $(UBOOT)/cmd/,mocha_winprobe.c mocha_winacpi.c mocha_winacpi.h \
+	mocha_winusb.c mocha_winusb.h mocha_usb_power.c mocha_usb_power.h mocha_usb1.asl)
 WINPROBE_OUT ?= $(BUILD)/winprobe
 WINPROBE_CONTROL := $(BUILD)/winprobe-control.img.gz
 WINPROBE_DISK ?= $(WINPROBE_CONTROL)
@@ -52,9 +59,11 @@ $(ARCHIVE):
 	mkdir -p "$(@D)"
 	curl --fail --location --retry 2 --output "$@" "$(UBOOT_URL)"
 
-$(UBOOT)/.source: $(ARCHIVE) $(PRAM_PATCH) $(WINPROBE_PATCH) $(ARM_RELOC_PATCH) $(WINPROBE_STACK_PATCH) $(WINPROBE_HANDOFF_PATCH) $(WINPROBE_FB32_PATCH)
+$(UBOOT)/.source: $(ARCHIVE) $(PRAM_PATCH) $(WINPROBE_PATCH) $(ARM_RELOC_PATCH) $(WINPROBE_STACK_PATCH) $(WINPROBE_HANDOFF_PATCH) $(WINPROBE_FB32_PATCH) $(WINPROBE_RUNTIME_PATCH) $(WINPROBE_RUNTIME_MAP_PATCH) $(WINPROBE_RUNTIME_FB_PATCH) $(QEMU_UC_PATCH) $(WINPROBE_GOP_PATH_PATCH) $(WINPROBE_USB_PATCH)
 	printf '%s  %s\n' '$(UBOOT_SHA256)' "$<" | sha256sum -c -
 	mkdir -p "$(@D)"
+	# Reset the file created by the runtime-trace patch before reapplying it.
+	rm -f "$(@D)/lib/efi_loader/winprobe_runtime_trace.c"
 	tar -xf "$<" --strip-components=1 -C "$(@D)"
 	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(PRAM_PATCH)"
 	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_PATCH)"
@@ -62,6 +71,12 @@ $(UBOOT)/.source: $(ARCHIVE) $(PRAM_PATCH) $(WINPROBE_PATCH) $(ARM_RELOC_PATCH) 
 	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_STACK_PATCH)"
 	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_HANDOFF_PATCH)"
 	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_FB32_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_RUNTIME_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_RUNTIME_MAP_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_RUNTIME_FB_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(QEMU_UC_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_GOP_PATH_PATCH)"
+	patch --batch --forward --fuzz=0 -d "$(@D)" -p1 < "$(WINPROBE_USB_PATCH)"
 	touch "$@"
 
 # Reuse U-Boot's PE/COFF toolchain and embed the payload through bootefi hello.

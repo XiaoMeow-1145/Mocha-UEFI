@@ -1,0 +1,193 @@
+--- a/audio-speaker/board.c
++++ b/audio-speaker/board.c
+@@ -9,6 +9,9 @@
+ #define DMA_CSR (DMA_EOC | (1u << 28) | (1u << 21) | (1u << 16))
+ #define TX_FIFO_BUS 0x7030000cu
+ #define CIF_STEREO_S16 0x00113300u
++/* Between a cold StartEngine and the restart at the end of RUN the engine runs
++ * only so that its rate can be measured; the client is not notified. One device. */
++static BOOLEAN Priming;
+ 
+ /* Identify an aperture using the untranslated bus address, and map its paired
+  * translated address. Resource list order is not part of the firmware ABI. */
+@@ -66,7 +69,7 @@
+     ProgramNext(b);
+     if (++b->subperiod==b->notifyStride) {
+         b->subperiod=0;
+-        if (b->callback && b->running) {
++        if (b->callback && b->running && !Priming) {
+             ++b->pending;
+             KeInsertQueueDpc(&b->periodDpc,NULL,NULL);
+         }
+@@ -131,11 +134,35 @@
+     if (!b || !play || !write) return STATUS_INVALID_PARAMETER;
+     irql=KeAcquireInterruptSpinLock(b->irq);
+     status=b->fault ? STATUS_IO_DEVICE_ERROR : (b->mdl ? STATUS_SUCCESS : STATUS_INVALID_DEVICE_STATE);
+-    if (b->running) Sample(b,play,write);
++    if (b->running && !Priming) Sample(b,play,write);
+     else { *play=b->savedPlay; *write=b->savedWrite; }
+     KeReleaseInterruptSpinLock(b->irq,irql);
+     return status;
+ }
++/* Interrupt spin lock held. Start the channel at the beginning of the buffer. */
++static VOID Arm(MOCHA_BOARD *b)
++{
++    b->current=b->pending=b->subperiod=b->completed=0;
++    b->wrapped=FALSE;
++    Bits(b,DmaGlobal,0,DMA_ENABLE,DMA_ENABLE);  /* shared global gate, never turn off other channels */
++    Put(b,DmaGlobal,0x20,1);                    /* mask SET enables CH0's interrupt */
++    Put(b,DmaChannel,0x0c,0);
++    Put(b,DmaChannel,4,DMA_EOC);
++    Put(b,DmaChannel,0x20,b->period-4);
++    Put(b,DmaChannel,0,0);
++    Put(b,DmaChannel,0,DMA_CSR);
++    Put(b,DmaChannel,0x1c,0x20010000);          /* 32-bit APB, one-word wrap */
++    Put(b,DmaChannel,0x18,TX_FIFO_BUS);
++    Put(b,DmaChannel,0x14,0xa5000000);          /* 32-bit AHB, burst of four, interrupt */
++    Put(b,DmaChannel,0x10,b->logical.LowPart);
++    Put(b,DmaChannel,0,DMA_CSR|DMA_ENABLE);
++    Put(b,DmaChannel,0x0c,DMA_ENABLE);          /* preload before enabling the request */
++    ProgramNext(b);
++    b->started=b->running=TRUE;
++    Put(b,DmaChannel,0x0c,0);
++    Bits(b,Apbif,0,DMA_ENABLE,DMA_ENABLE);
++    Bits(b,I2s,0,DMA_ENABLE,DMA_ENABLE);
++}
+ static NTSTATUS StartEngine(MOCHA_BOARD *b)
+ {
+     ULONG i;
+@@ -157,27 +184,8 @@
+     b->emptyFifo=Reg(b,Apbif,8)>>24;
+     if (!b->emptyFifo) return STATUS_DEVICE_PROTOCOL_ERROR;
+     irql=KeAcquireInterruptSpinLock(b->irq);
+-    b->current=b->pending=b->subperiod=b->completed=0;
+-    b->wrapped=FALSE;
+     b->maskWasSet=(Reg(b,DmaGlobal,0x1c)&1)!=0;
+-    Bits(b,DmaGlobal,0,DMA_ENABLE,DMA_ENABLE);  /* shared global gate, never turn off other channels */
+-    Put(b,DmaGlobal,0x20,1);                    /* mask SET enables CH0's interrupt */
+-    Put(b,DmaChannel,0x0c,0);
+-    Put(b,DmaChannel,4,DMA_EOC);
+-    Put(b,DmaChannel,0x20,b->period-4);
+-    Put(b,DmaChannel,0,0);
+-    Put(b,DmaChannel,0,DMA_CSR);
+-    Put(b,DmaChannel,0x1c,0x20010000);          /* 32-bit APB, one-word wrap */
+-    Put(b,DmaChannel,0x18,TX_FIFO_BUS);
+-    Put(b,DmaChannel,0x14,0xa5000000);          /* 32-bit AHB, burst of four, interrupt */
+-    Put(b,DmaChannel,0x10,b->logical.LowPart);
+-    Put(b,DmaChannel,0,DMA_CSR|DMA_ENABLE);
+-    Put(b,DmaChannel,0x0c,DMA_ENABLE);          /* preload before enabling the request */
+-    ProgramNext(b);
+-    b->started=b->running=TRUE;
+-    Put(b,DmaChannel,0x0c,0);
+-    Bits(b,Apbif,0,DMA_ENABLE,DMA_ENABLE);
+-    Bits(b,I2s,0,DMA_ENABLE,DMA_ENABLE);
++    Arm(b);
+     KeReleaseInterruptSpinLock(b->irq,irql);
+     return STATUS_SUCCESS;
+ }
+@@ -258,9 +266,44 @@
+     Put(b,DmaChannel,0x0c,0);
+     KeReleaseInterruptSpinLock(b->irq,irql);
+ }
++/* Field record 2026-12-22: the progress check lets about one whole ring play
++ * before RUN returns, so the client starts a lap behind. After the check, stop
++ * the channel and empty the TX FIFO (clocks, routing and the global DMA gate
++ * stay); RestartEngine then begins again at the start of the buffer. */
++static NTSTATUS HoldEngine(MOCHA_BOARD *b)
++{
++    ULONG i;
++    /* No period was reported while priming, so there is no queued DPC to drain. */
++    KIRQL irql=KeAcquireInterruptSpinLock(b->irq);
++    Put(b,DmaChannel,0x0c,DMA_ENABLE);
++    KeStallExecutionProcessor(20);              /* BSP in-flight burst bound */
++    Bits(b,I2s,0,DMA_ENABLE,0);
++    b->running=FALSE;
++    Put(b,DmaChannel,0,(DMA_CSR|DMA_ENABLE) & ~DMA_EOC);
++    Put(b,DmaChannel,0,DMA_CSR & ~DMA_EOC);
++    Put(b,DmaChannel,4,DMA_EOC);                /* 0x0c stays set, as after a pause; Arm clears it */
++    Bits(b,Apbif,0,DMA_ENABLE,0);
++    b->pending=0;
++    b->savedPlay=b->savedWrite=0;
++    KeReleaseInterruptSpinLock(b->irq,irql);
++    Put(b,Apbif,4,DMA_ENABLE);                  /* TX FIFO reset, self-clearing */
++    for (i=0; i<1000 && (Reg(b,Apbif,4)&DMA_ENABLE); ++i) KeStallExecutionProcessor(2);
++    return i==1000 ? STATUS_IO_TIMEOUT : STATUS_SUCCESS;
++}
++static VOID RestartEngine(MOCHA_BOARD *b)
++{
++    ULONGLONG qpc;
++    KIRQL irql=KeAcquireInterruptSpinLock(b->irq);
++    Priming=FALSE;
++    Arm(b);
++    b->progressBytes=0;                         /* the monitor's byte count starts again here */
++    b->progressTime=KeQueryInterruptTimePrecise(&qpc);
++    KeReleaseInterruptSpinLock(b->irq,irql);
++}
+ static VOID StopEngine(MOCHA_BOARD *b)
+ {
+     KIRQL irql;
++    Priming=FALSE;
+     if (!b->started) return;
+     PauseEngine(b);
+     irql=KeAcquireInterruptSpinLock(b->irq);
+@@ -349,7 +392,7 @@
+ {
+     MOCHA_BOARD *b=(MOCHA_BOARD *)context;
+     NTSTATUS status=STATUS_SUCCESS;
+-    BOOLEAN busHeld=FALSE;
++    BOOLEAN busHeld=FALSE, cold=FALSE, rearm=FALSE;
+     ULONG previous;
+     ULONGLONG qpc, began;
+     if (!b || next>MOCHA_BOARD_SUSPEND) return STATUS_INVALID_PARAMETER;
+@@ -380,12 +423,17 @@
+             if (NT_SUCCESS(status)) { MochaDiag.step=3; status=MochaParkPair(b); }
+             if (NT_SUCCESS(status)) { MochaDiag.step=4; status=MochaSocOn(b); }
+             if (NT_SUCCESS(status)) { MochaDiag.step=5; status=MochaCodecOn(b); }
+-            if (NT_SUCCESS(status)) { MochaDiag.step=6; status=StartEngine(b); }
++            if (NT_SUCCESS(status)) { MochaDiag.step=6; cold=TRUE; Priming=TRUE; status=StartEngine(b); }
+         } else { MochaDiag.resumes++; MochaDiag.step=7; ResumeEngine(b); }
++        MochaDiag.phase[0]=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
+         if (NT_SUCCESS(status)) { MochaDiag.step=8; status=VerifyProgress(b); clocked=(BOOLEAN)NT_SUCCESS(status); }
++        MochaDiag.phase[1]=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
++        if (NT_SUCCESS(status) && cold) { MochaDiag.step=11; status=HoldEngine(b); }
+         if (NT_SUCCESS(status)) { MochaDiag.step=9; status=MochaAmpsMute(b,FALSE); }
+-        if (NT_SUCCESS(status)) MochaDiag.step=10;
++        MochaDiag.phase[2]=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
++        if (NT_SUCCESS(status)) { MochaDiag.step=10; rearm=cold; }
+         MochaDiagSnapshot(b,clocked);
++        MochaDiag.phase[3]=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
+     } else {
+         MochaDiag.pauses++;
+         status=MochaAmpsMute(b,TRUE);
+@@ -399,6 +447,8 @@
+     if (busHeld) MochaBusLeave(b);
+     MochaDiag.elapsed=(ULONG)(KeQueryInterruptTimePrecise(&qpc)-began);
+     MochaDiagSave(b,next==3 ? 1 : 0,next,status);
++    /* Last, so that nothing slow sits between the first sample and RUN returning. */
++    if (rearm && b->state==3) RestartEngine(b);
+     if (b->state!=previous) KeSetEvent(&b->monitorWake,IO_NO_INCREMENT,FALSE);
+     KeReleaseMutex(&b->controls,FALSE);
+     return status;
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -449,7 +449,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3647444d; /* "MDG6" */
++    MochaDiag.magic=0x3747444d; /* "MDG7" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -82,6 +82,9 @@
+      * counts since the driver loaded: RUN from stopped, RUN from paused,
+      * pause requests, stop/suspend requests. */
+     ULONG route[8], elapsed, coldStarts, resumes, pauses, stops;
++    /* RUN only, 100 ns since the request began: engine started (or resumed),
++     * progress measured, amplifiers unmuted, snapshot taken. */
++    ULONG phase[4];
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+ VOID MochaDiagBegin(VOID);
