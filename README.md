@@ -1,4 +1,40 @@
-# 小米平板 1 的 ARM32 UEFI 原型
+# 小米平板 1 的 ARM32 UEFI 与 Windows 移植实验
+
+在小米平板 1（A0101，代号 mocha，Tegra K1 T124，Cortex-A15）上，用 U-Boot 的 EFI Loader 从原厂引导器接力，启动 ARM32 Windows。这是一台设备上的个人实验记录，不是可以直接安装的发行版。
+
+## 当前状态（2026-12-22）
+
+系统是 Windows 10 ARM32 内部版本 15035，装在 microSD 卡上；固件每次用 `fastboot boot` 临时启动，没有刷写平板分区。下表的"真机"都是机主在这一台平板上的观察。
+
+| 项目 | 状态 |
+| --- | --- |
+| 进入桌面 | 真机可用 |
+| CPU | 真机识别并使用 4 个核心，显示 1.02 GHz |
+| 内存 | 真机显示 1.94 GB（共 2 GB） |
+| 触摸 | 真机可用 |
+| 关机 | 不再蓝屏；关机会复位并回到安卓 |
+| 声卡（RT5671 + 两个 TFA9890） | 设备正常，能出声，但带明显杂音，只有一侧扬声器响。**没有修好** |
+| GPU（GK20A） | 没有驱动，桌面是固件帧缓冲。启动前的探测已能给 GPU 上电并读到芯片标识，仅此而已 |
+| Wi-Fi | 未完成 |
+
+这一版固件的源码说明见 [R7-DESK4.md](<R7-DESK4.md>)，主要目录：
+
+| 目录 | 内容 |
+| --- | --- |
+| [triad-r7/](<triad-r7>) | 四核、关机、内存、频率各模块，以及声卡驱动的各级补丁和检查脚本 |
+| [windows-desktop/](<windows-desktop>) | 固件主体的构建和打包脚本、SD 卡驱动源码 |
+| [launcher/](<launcher>) | 电脑端的临时启动器 |
+| [patches/](<patches>) | U-Boot 和 QEMU 补丁 |
+
+### 使用前请注意
+
+- 仓库只有文本源码，不含固件镜像、驱动、Windows 文件和签名材料，也不含各模块的 JSON 回执，所以脚本里的复验命令在这里不能直接通过。
+- 脚本绑定了具体的镜像哈希和这一台设备的状态，设备序列号已换成 `YOUR_SERIAL`。不要直接拿去对别的设备执行。
+- 实验有风险：探测固件会直接写电源和时钟寄存器。后果自负。
+
+## 早期记录（2026 年 11 月）：UEFI 原型与 WinPE
+
+以下是项目最初阶段的记录，保留原文。其中指向 `build/` 的链接是当时本机的构建产物，不在仓库里。
 
 小米平板 1（A0101，代号 mocha）使用 Tegra K1 T124 和 Cortex-A15，能够运行板级定制的 AArch32 UEFI 环境。第一版使用 U-Boot v2025.10 的 Mocha 板级支持和 EFI Loader，从原厂引导器接力。Surface 2 的 Tegra 4 T114 使用独立的板级配置。两者可参考同类子系统的实现，驱动能否复用还取决于硬件控制器、板级连线以及操作系统接口。[Mocha 板级文档](https://docs.u-boot.org/en/v2025.10/board/xiaomi/mocha.html#chainload-configuration) · [Surface 2 板级文档](https://docs.u-boot.org/en/v2026.10/board/microsoft/surface-2.html) · [U-Boot 的 UEFI 支持](https://docs.u-boot.org/en/v2025.10/develop/uefi/uefi.html)
 
