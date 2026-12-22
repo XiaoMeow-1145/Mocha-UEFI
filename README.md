@@ -93,7 +93,7 @@ EFI 加载器原先遇到 ARM Thumb 的 MOV32T 重定位后拒绝加载微软启
 WINPROBE ExitBootServices = 0x0000000000000000
 ~~~
 
-真机已确认运行 ARM32 Windows 启动程序并到达 UEFI 交接点。内核是否继续运行以及 WinPE 命令行是否出现仍待验证。主机随后再次识别到序列号 `4A6CF56E` 的平板处于 Fastboot 模式（USB `18d1:d00d`）。返回 Fastboot 的过程没有日志。这一版固件只发布板级 FDT。Windows 的 ARM 板级支持通过 ACPI 获取中断控制器、定时器等平台信息。[Mocha 构建配置](<build/winprobe-fixed/mocha/.config#L2132>) · [微软 ACPI 文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/acpi-system-description-tables)
+真机已确认运行 ARM32 Windows 启动程序并到达 UEFI 交接点。内核是否继续运行以及 WinPE 命令行是否出现仍待验证。主机随后再次识别到序列号 `YOUR_SERIAL` 的平板处于 Fastboot 模式（USB `18d1:d00d`）。返回 Fastboot 的过程没有日志。这一版固件只发布板级 FDT。Windows 的 ARM 板级支持通过 ACPI 获取中断控制器、定时器等平台信息。[Mocha 构建配置](<build/winprobe-fixed/mocha/.config#L2132>) · [微软 ACPI 文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/bringup/acpi-system-description-tables)
 
 从本目录使用已准备好的压缩 RAM 盘构建并临时启动。平板端的启动介质和 EFI 变量都位于 RAM，实验固件关闭了 MMC 控制器、USB 存储和 Fastboot 刷写。[RAM 盘](<build/winpe-1809-complete.img.gz>) · [实验配置](<winprobe.config>)
 

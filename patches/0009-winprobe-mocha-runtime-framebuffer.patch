@@ -1,0 +1,112 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index 09fa199..29bf836 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2333,6 +2333,15 @@ config MOCHA_WINPROBE_RUNTIME_MAP
+ 	  Keep the first SetVirtualAddressMap call and its relocation data
+ 	  in EFI runtime memory for the Mocha ARM32 WinPE handoff.
+ 
++config MOCHA_WINPROBE_RUNTIME_FB
++	bool "Map the Mocha LCD checkpoint pages as EFI runtime data"
++	depends on MOCHA_WINPROBE_RUNTIME_MAP && MOCHA_WINPROBE_RUNTIME_TRACE
++	help
++	  Advertise the pages spanning the six LCD checkpoints as EFI
++	  runtime services data. The tested ARM32 Windows Boot Manager
++	  requests an identity mapping for this type in Winload. Drawing
++	  requires a writable identity mapping for every row of a mark.
++
+ config CMD_BUTTON
+ 	bool "button"
+ 	depends on BUTTON
+diff --git a/include/efi_loader.h b/include/efi_loader.h
+index b6e1860..56471c2 100644
+--- a/include/efi_loader.h
++++ b/include/efi_loader.h
+@@ -664,7 +664,8 @@ enum winprobe_runtime_stage {
+ 	WINPROBE_IMAGE_RETURN,
+ };
+ 
+-void winprobe_runtime_trace_init(efi_physical_addr_t base, u32 width, u32 height);
++efi_status_t winprobe_runtime_trace_init(efi_physical_addr_t base, u64 size,
++					 u32 width, u32 height);
+ void winprobe_runtime_trace_mark(enum winprobe_runtime_stage stage);
+ /* efi_convert_pointer() - convert pointer to virtual address */
+ efi_status_t EFIAPI efi_convert_pointer(efi_uintn_t debug_disposition,
+diff --git a/lib/efi_loader/efi_gop.c b/lib/efi_loader/efi_gop.c
+index 3e2a631..13e41ec 100644
+--- a/lib/efi_loader/efi_gop.c
++++ b/lib/efi_loader/efi_gop.c
+@@ -525,6 +525,14 @@ efi_status_t efi_gop_register(void)
+ 		}
+ 	}
+ 
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE)) {
++		ret = winprobe_runtime_trace_init(fb_base, fb_size, col, row);
++		if (ret != EFI_SUCCESS) {
++			log_err("Cannot map the Mocha LCD checkpoint pages\n");
++			return ret;
++		}
++	}
++
+ 	gopobj = calloc(1, sizeof(*gopobj));
+ 	if (!gopobj) {
+ 		printf("ERROR: Out of memory\n");
+@@ -577,8 +585,6 @@ efi_status_t efi_gop_register(void)
+ 	gopobj->bpix = bpix;
+ 	gopobj->fb = map_sysmem(fb_base, fb_size);
+ 	gopobj->vdev = vdev;
+-	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_TRACE))
+-		winprobe_runtime_trace_init(fb_base, col, row);
+ 
+ 	return EFI_SUCCESS;
+ }
+diff --git a/lib/efi_loader/winprobe_runtime_trace.c b/lib/efi_loader/winprobe_runtime_trace.c
+index 8a3a5c4..bfbd264 100644
+--- a/lib/efi_loader/winprobe_runtime_trace.c
++++ b/lib/efi_loader/winprobe_runtime_trace.c
+@@ -18,16 +18,39 @@ static __efi_runtime_data struct {
+ 	bool armed;
+ } trace_fb;
+ 
+-void winprobe_runtime_trace_init(efi_physical_addr_t base, u32 width, u32 height)
++efi_status_t winprobe_runtime_trace_init(efi_physical_addr_t base, u64 size,
++					 u32 width, u32 height)
+ {
+-	if (base > ULONG_MAX || !IS_ALIGNED(base, SZ_4K) ||
+-	    !IS_ALIGNED(width, TRACE_WIDTH) ||
+-	    width < TRACE_X + TRACE_STEP * WINPROBE_IMAGE_RETURN + TRACE_WIDTH ||
++	u32 right = TRACE_X + TRACE_STEP * WINPROBE_IMAGE_RETURN + TRACE_WIDTH;
++	u64 stride = (u64)width * sizeof(u32);
++
++	if (base > ULONG_MAX || !IS_ALIGNED(base, EFI_PAGE_SIZE) ||
++	    !IS_ALIGNED(width, TRACE_WIDTH) || width < right ||
+ 	    height < TRACE_Y + TRACE_HEIGHT)
+-		return;
++		return IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_FB) ?
++			EFI_INVALID_PARAMETER : EFI_SUCCESS;
++
++	if (IS_ENABLED(CONFIG_MOCHA_WINPROBE_RUNTIME_FB)) {
++		u64 first, end;
++		efi_status_t ret;
++
++		/* Round out from the first pixel to just past the last one. */
++		first = ALIGN_DOWN(TRACE_Y * stride + TRACE_X * sizeof(u32),
++				   EFI_PAGE_SIZE);
++		end = ALIGN((TRACE_Y + TRACE_HEIGHT - 1) * stride +
++			    right * sizeof(u32), EFI_PAGE_SIZE);
++		if (size > SZ_4G - base || end > size)
++			return EFI_INVALID_PARAMETER;
++
++		ret = efi_add_memory_map(base + first, end - first,
++					 EFI_RUNTIME_SERVICES_DATA);
++		if (ret != EFI_SUCCESS)
++			return ret;
++	}
+ 
+ 	trace_fb.base = base;
+-	trace_fb.stride = width * sizeof(u32);
++	trace_fb.stride = stride;
++	return EFI_SUCCESS;
+ }
+ 
+ /* Winload can call the first runtime service under its own page tables. */

@@ -1,0 +1,143 @@
+diff --git a/include/efi_device_path.h b/include/efi_device_path.h
+--- a/include/efi_device_path.h
++++ b/include/efi_device_path.h
+@@ -303,6 +303,13 @@
+  * Return: Pointer to the new UART device path, or NULL on allocation failure.
+  */
+ struct efi_device_path *efi_dp_from_uart(void);
++
++/**
++ * efi_dp_from_dev() - Create an EFI device path from a driver-model device
++ * @dev: Device whose path to build
++ * Return: Device path allocated by efi_alloc(), or NULL on allocation failure
++ */
++struct efi_device_path *efi_dp_from_dev(struct udevice *dev);
+ 
+ /**
+  * efi_dp_from_eth() - Create a device path for an Ethernet device
+diff --git a/lib/efi_loader/efi_device_path.c b/lib/efi_loader/efi_device_path.c
+--- a/lib/efi_loader/efi_device_path.c
++++ b/lib/efi_loader/efi_device_path.c
+@@ -879,24 +879,26 @@
+ 	return buf;
+ }
+ 
+-struct efi_device_path __maybe_unused *efi_dp_from_eth(struct udevice *dev)
+-{
+-	void *buf, *start;
+-	unsigned dpsize = 0;
+-
+-	assert(dev);
+-
+-	dpsize += dp_size(dev);
+-
+-	start = efi_alloc(dpsize + sizeof(EFI_DP_END));
+-	if (!start)
+-		return NULL;
+-
+-	buf = dp_fill(start, dev);
+-
+-	*((struct efi_device_path *)buf) = EFI_DP_END;
+-
+-	return start;
++struct efi_device_path *efi_dp_from_dev(struct udevice *dev)
++{
++	struct efi_device_path *end;
++	void *buf;
++
++	assert(dev);
++
++	buf = efi_alloc(dp_size(dev) + sizeof(EFI_DP_END));
++	if (!buf)
++		return NULL;
++
++	end = dp_fill(buf, dev);
++	*end = EFI_DP_END;
++
++	return buf;
++}
++
++struct efi_device_path __maybe_unused *efi_dp_from_eth(struct udevice *dev)
++{
++	return efi_dp_from_dev(dev);
+ }
+ 
+ /**
+diff --git a/lib/efi_loader/efi_gop.c b/lib/efi_loader/efi_gop.c
+--- a/lib/efi_loader/efi_gop.c
++++ b/lib/efi_loader/efi_gop.c
+@@ -8,6 +8,7 @@
+ #define LOG_CATEGORY LOGC_EFI
+ 
+ #include <dm.h>
++#include <efi_device_path.h>
+ #include <efi_loader.h>
+ #include <log.h>
+ #include <malloc.h>
+@@ -472,6 +473,7 @@
+  */
+ efi_status_t efi_gop_register(void)
+ {
++	struct efi_device_path *dp;
+ 	struct efi_gop_obj *gopobj;
+ 	u32 bpix, format, col, row;
+ 	u64 fb_base, fb_size;
+@@ -533,22 +535,21 @@
+ 		}
+ 	}
+ 
+-	gopobj = calloc(1, sizeof(*gopobj));
+-	if (!gopobj) {
+-		printf("ERROR: Out of memory\n");
+-		return EFI_OUT_OF_RESOURCES;
+-	}
+-
+-	/* Hook up to the device list */
+-	efi_add_handle(&gopobj->header);
+-
+-	/* Fill in object data */
+-	ret = efi_add_protocol(&gopobj->header, &efi_gop_guid,
+-			       &gopobj->ops);
+-	if (ret != EFI_SUCCESS) {
+-		printf("ERROR: Failure adding GOP protocol\n");
+-		return ret;
+-	}
++	dp = efi_dp_from_dev(vdev);
++	if (!dp)
++		return EFI_OUT_OF_RESOURCES;
++
++	if (efi_dp_find_obj(dp, NULL, NULL)) {
++		ret = EFI_ALREADY_STARTED;
++		goto free_dp;
++	}
++
++	gopobj = calloc(1, sizeof(*gopobj));
++	if (!gopobj) {
++		ret = EFI_OUT_OF_RESOURCES;
++		goto free_dp;
++	}
++
+ 	gopobj->ops.query_mode = gop_query_mode;
+ 	gopobj->ops.set_mode = gop_set_mode;
+ 	gopobj->ops.blt = gop_blt;
+@@ -586,5 +587,19 @@
+ 	gopobj->fb = map_sysmem(fb_base, fb_size);
+ 	gopobj->vdev = vdev;
+ 
+-	return EFI_SUCCESS;
++	/* Graphics consumers open the device path on the GOP handle. */
++	efi_add_handle(&gopobj->header);
++	ret = efi_add_protocol(&gopobj->header, &efi_guid_device_path, dp);
++	if (ret == EFI_SUCCESS)
++		ret = efi_add_protocol(&gopobj->header, &efi_gop_guid,
++				       &gopobj->ops);
++	if (ret == EFI_SUCCESS)
++		return EFI_SUCCESS;
++
++	log_err("Cannot install GOP protocols\n");
++	unmap_sysmem(gopobj->fb);
++	efi_delete_handle(&gopobj->header);
++free_dp:
++	efi_free_pool(dp);
++	return ret;
+ }

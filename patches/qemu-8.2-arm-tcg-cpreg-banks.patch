@@ -1,0 +1,119 @@
+--- a/target/arm/cpregs.h
++++ b/target/arm/cpregs.h
+@@ -173,28 +173,31 @@
+      ((crm) << CP_REG_ARM64_SYSREG_CRM_SHIFT) |         \
+      ((op2) << CP_REG_ARM64_SYSREG_OP2_SHIFT))
+ 
+-/*
+- * Convert a full 64 bit KVM register ID to the truncated 32 bit
+- * version used as a key for the coprocessor register hashtable
+- */
+-static inline uint32_t kvm_to_cpreg_id(uint64_t kvmid)
+-{
+-    uint32_t cpregid = kvmid;
+-    if ((kvmid & CP_REG_ARCH_MASK) == CP_REG_ARM64) {
+-        cpregid |= CP_REG_AA64_MASK;
+-    } else {
+-        if ((kvmid & CP_REG_SIZE_MASK) == CP_REG_SIZE_U64) {
+-            cpregid |= (1 << 15);
+-        }
+-
+-        /*
+-         * KVM is always non-secure so add the NS flag on AArch32 register
+-         * entries.
+-         */
+-         cpregid |= 1 << CP_REG_NS_SHIFT;
+-    }
+-    return cpregid;
+-}
++/*
++ * TCG full register IDs include the AArch32 security bank. KVM AArch32
++ * IDs describe only the Non-secure instance and omit that bit.
++ */
++static inline uint32_t full_to_cpreg_id(uint64_t id, bool from_kvm)
++{
++    uint32_t cpregid = id;
++
++    if ((id & CP_REG_ARCH_MASK) == CP_REG_ARM64) {
++        cpregid |= CP_REG_AA64_MASK;
++    } else {
++        if ((id & CP_REG_SIZE_MASK) == CP_REG_SIZE_U64) {
++            cpregid |= 1 << 15;
++        }
++        if (from_kvm) {
++            cpregid |= CP_REG_NS_MASK;
++        }
++    }
++    return cpregid;
++}
++
++static inline uint32_t kvm_to_cpreg_id(uint64_t kvmid)
++{
++    return full_to_cpreg_id(kvmid, true);
++}
+ 
+ /*
+  * Convert a truncated 32 bit hashtable key into the full
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -123,7 +123,7 @@
+     bool ok = true;
+ 
+     for (i = 0; i < cpu->cpreg_array_len; i++) {
+-        uint32_t regidx = kvm_to_cpreg_id(cpu->cpreg_indexes[i]);
++        uint32_t regidx = full_to_cpreg_id(cpu->cpreg_indexes[i], kvm_enabled());
+         const ARMCPRegInfo *ri;
+         uint64_t newval;
+ 
+@@ -168,7 +168,7 @@
+     bool ok = true;
+ 
+     for (i = 0; i < cpu->cpreg_array_len; i++) {
+-        uint32_t regidx = kvm_to_cpreg_id(cpu->cpreg_indexes[i]);
++        uint32_t regidx = full_to_cpreg_id(cpu->cpreg_indexes[i], kvm_enabled());
+         uint64_t v = cpu->cpreg_values[i];
+         const ARMCPRegInfo *ri;
+ 
+--- a/target/arm/machine.c
++++ b/target/arm/machine.c
+@@ -882,8 +882,9 @@
+ 
+ const VMStateDescription vmstate_arm_cpu = {
+     .name = "cpu",
+-    .version_id = 22,
+-    .minimum_version_id = 22,
++    /* Version 22 did not save distinct Secure AArch32 cpreg values. */
++    .version_id = 23,
++    .minimum_version_id = 23,
+     .pre_save = cpu_pre_save,
+     .post_save = cpu_post_save,
+     .pre_load = cpu_pre_load,
+--- a/target/arm/cpu.c
++++ b/target/arm/cpu.c
+@@ -2477,7 +2477,14 @@
+ };
+ #endif /* CONFIG_TCG */
+ 
+-static void arm_cpu_class_init(ObjectClass *oc, void *data)
++#ifdef CONFIG_TCG
++static bool arm_cpu_has_banked_cpreg_vmstate(Object *obj, Error **errp)
++{
++    return tcg_enabled();
++}
++#endif
++
++static void arm_cpu_class_init(ObjectClass *oc, void *data)
+ {
+     ARMCPUClass *acc = ARM_CPU_CLASS(oc);
+     CPUClass *cc = CPU_CLASS(acc);
+@@ -2509,7 +2516,9 @@
+     cc->disas_set_info = arm_disas_set_info;
+ 
+ #ifdef CONFIG_TCG
+-    cc->tcg_ops = &arm_tcg_ops;
++    cc->tcg_ops = &arm_tcg_ops;
++    object_class_property_add_bool(oc, "x-tcg-banked-cpreg-vmstate",
++                                   arm_cpu_has_banked_cpreg_vmstate, NULL);
+ #endif /* CONFIG_TCG */
+ }
+ 

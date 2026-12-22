@@ -1,0 +1,46 @@
+diff --git a/hw/sd/sdhci.c b/hw/sd/sdhci.c
+--- a/hw/sd/sdhci.c
++++ b/hw/sd/sdhci.c
+@@ -1153,22 +1153,26 @@
+     }
+ 
+     switch (offset & ~0x3) {
+-    case SDHC_SYSAD:
+-        if (!TRANSFERRING_DATA(s->prnsts)) {
+-            s->sdmasysad = (s->sdmasysad & mask) | value;
+-            MASKED_WRITE(s->sdmasysad, mask, value);
+-            /* Writing to last byte of sdmasysad might trigger transfer */
+-            if (!(mask & 0xFF000000) && s->blkcnt &&
+-                (s->blksize & BLOCK_SIZE_MASK) &&
+-                SDHC_DMA_TYPE(s->hostctl1) == SDHC_CTRL_SDMA) {
+-                if (s->trnmod & SDHC_TRNS_MULTI) {
+-                    sdhci_sdma_transfer_multi_blocks(s);
+-                } else {
+-                    sdhci_sdma_transfer_single_block(s);
+-                }
+-            }
+-        }
+-        break;
++    case SDHC_SYSAD: {
++        bool active = TRANSFERRING_DATA(s->prnsts);
++
++        /*
++         * SDMA runs synchronously until completion or a buffer boundary.
++         * The latter keeps the data lines active, even after the guest
++         * acknowledges DMA Interrupt or masks it. Only the high byte
++         * of the replacement system address resumes that transfer.
++         */
++        if (active && (!(s->trnmod & SDHC_TRNS_DMA) ||
++                       !(s->trnmod & SDHC_TRNS_MULTI) ||
++                       SDHC_DMA_TYPE(s->hostctl1) != SDHC_CTRL_SDMA)) {
++            break;
++        }
++        MASKED_WRITE(s->sdmasysad, mask, value);
++        if (active && !(mask & 0xff000000)) {
++            sdhci_sdma_transfer_multi_blocks(s);
++        }
++        break;
++    }
+     case SDHC_BLKSIZE:
+         if (!TRANSFERRING_DATA(s->prnsts)) {
+             uint16_t blksize = s->blksize;

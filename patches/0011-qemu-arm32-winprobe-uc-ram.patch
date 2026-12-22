@@ -1,0 +1,165 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+index 29bf836..b3cb0ab 100644
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2304,6 +2304,15 @@ config CMD_MOCHA_WINPROBE
+ 	  Mount the build-provided GPT/FAT disk image in RAM and launch an
+ 	  ARM32 EFI application with its source device path.
+ 
++config QEMU_WINPROBE_UC_RAM
++	bool "Advertise a UC-capable RAM window on ARM32 QEMU virt"
++	depends on CMD_MOCHA_WINPROBE && TARGET_QEMU_ARM_32BIT
++	help
++	  Advertise uncached and write-back capabilities for 1 MiB of
++	  ordinary RAM at 0x50000000 for the Windows page-table allocator.
++	  The entire window must be free RAM when EFI initializes. The
++	  firmware continues to use its existing cache settings.
++
+ config MOCHA_WINPROBE_FB32
+ 	bool "Use a 32-bit linear GOP framebuffer for Mocha winprobe"
+ 	depends on CMD_MOCHA_WINPROBE && TARGET_MOCHA
+diff --git a/lib/efi_loader/efi_memory.c b/lib/efi_loader/efi_memory.c
+index 81ea8c0..89b9c1f 100644
+--- a/lib/efi_loader/efi_memory.c
++++ b/lib/efi_loader/efi_memory.c
+@@ -17,6 +17,7 @@
+ #include <asm/cache.h>
+ #include <asm/global_data.h>
+ #include <asm/sections.h>
++#include <dm/device.h>
+ #include <linux/list_sort.h>
+ #include <linux/sizes.h>
+ 
+@@ -40,6 +41,10 @@ struct efi_mem_list {
+ /* This list contains all memory map items */
+ static LIST_HEAD(efi_mem);
+ 
++#define QEMU_UC_START	0x50000000ULL
++#define QEMU_UC_END	(QEMU_UC_START + SZ_1M)
++static bool qemu_uc_ram;
++
+ #ifdef CONFIG_EFI_LOADER_BOUNCE_BUFFER
+ void *efi_bounce_buffer;
+ #endif
+@@ -116,7 +121,7 @@ static int efi_mem_cmp(void *priv, struct list_head *a, struct list_head *b)
+  * @desc:	memory descriptor
+  * Return:	end address + 1
+  */
+-static uint64_t desc_get_end(struct efi_mem_desc *desc)
++static uint64_t desc_get_end(const struct efi_mem_desc *desc)
+ {
+ 	return desc->physical_start + (desc->num_pages << EFI_PAGE_SHIFT);
+ }
+@@ -762,6 +767,48 @@ efi_status_t efi_free_pool(void *buffer)
+ 	return ret;
+ }
+ 
++/* Count or emit the pieces of one descriptor, in ascending address order. */
++static size_t copy_mem_desc(const struct efi_mem_desc *desc,
++			    struct efi_mem_desc *out)
++{
++	u64 start = desc->physical_start, end = desc_get_end(desc);
++	bool ram = desc->type == EFI_CONVENTIONAL_MEMORY ||
++		   (desc->type >= EFI_LOADER_CODE &&
++		    desc->type <= EFI_BOOT_SERVICES_DATA);
++	size_t count = 0;
++
++	if (!IS_ENABLED(CONFIG_QEMU_WINPROBE_UC_RAM) || !qemu_uc_ram || !ram ||
++	    desc->attribute != EFI_MEMORY_WB ||
++	    start >= QEMU_UC_END || end <= QEMU_UC_START) {
++		if (out)
++			*out = *desc;
++		return 1;
++	}
++
++	do {
++		u64 next = end, attr = desc->attribute;
++
++		if (start < QEMU_UC_START) {
++			next = QEMU_UC_START;
++		} else if (start < QEMU_UC_END) {
++			next = min_t(u64, end, QEMU_UC_END);
++			attr |= EFI_MEMORY_UC;
++		}
++		if (out) {
++			*out = *desc;
++			out->physical_start = start;
++			out->virtual_start += start - desc->physical_start;
++			out->num_pages = (next - start) >> EFI_PAGE_SHIFT;
++			out->attribute = attr;
++			++out;
++		}
++		++count;
++		start = next;
++	} while (start < end);
++
++	return count;
++}
++
+ /**
+  * efi_get_memory_map() - get map describing memory usage.
+  *
+@@ -779,7 +826,7 @@ efi_status_t efi_get_memory_map(efi_uintn_t *memory_map_size,
+ 				efi_uintn_t *descriptor_size,
+ 				uint32_t *descriptor_version)
+ {
+-	size_t map_entries;
++	size_t map_entries = 0;
+ 	efi_uintn_t map_size = 0;
+ 	struct efi_mem_list *lmem;
+ 	efi_uintn_t provided_map_size;
+@@ -789,7 +836,8 @@ efi_status_t efi_get_memory_map(efi_uintn_t *memory_map_size,
+ 
+ 	provided_map_size = *memory_map_size;
+ 
+-	map_entries = list_count_nodes(&efi_mem);
++	list_for_each_entry(lmem, &efi_mem, link)
++		map_entries += copy_mem_desc(&lmem->desc, NULL);
+ 
+ 	map_size = map_entries * sizeof(struct efi_mem_desc);
+ 
+@@ -807,13 +855,9 @@ efi_status_t efi_get_memory_map(efi_uintn_t *memory_map_size,
+ 	if (!memory_map)
+ 		return EFI_INVALID_PARAMETER;
+ 
+-	/* Copy list into array */
+-	/* Return the list in ascending order */
+-	memory_map = &memory_map[map_entries - 1];
+-	list_for_each_entry(lmem, &efi_mem, link) {
+-		*memory_map = lmem->desc;
+-		memory_map--;
+-	}
++	/* Return the list in ascending order. */
++	list_for_each_entry_reverse(lmem, &efi_mem, link)
++		memory_map += copy_mem_desc(&lmem->desc, memory_map);
+ 
+ 	if (map_key)
+ 		*map_key = efi_memory_map_key;
+@@ -940,6 +984,27 @@ int efi_memory_init(void)
+ 	efi_bounce_buffer = (void*)(uintptr_t)efi_bounce_buffer_addr;
+ #endif
+ 
++	if (IS_ENABLED(CONFIG_QEMU_WINPROBE_UC_RAM) &&
++	    of_machine_is_compatible("linux,dummy-virt")) {
++		struct efi_mem_list *lmem;
++
++		list_for_each_entry(lmem, &efi_mem, link) {
++			struct efi_mem_desc *desc = &lmem->desc;
++
++			if (desc->type == EFI_CONVENTIONAL_MEMORY &&
++			    desc->attribute == EFI_MEMORY_WB &&
++			    desc->physical_start <= QEMU_UC_START &&
++			    desc_get_end(desc) >= QEMU_UC_END &&
++			    lmb_get_free_size(QEMU_UC_START) >= SZ_1M) {
++				qemu_uc_ram = true;
++				++efi_memory_map_key;
++				break;
++			}
++		}
++		if (!qemu_uc_ram)
++			log_warning("QEMU EFI UC RAM window unavailable\n");
++	}
++
+ 	return 0;
+ }
+ 

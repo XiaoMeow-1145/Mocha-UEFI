@@ -1,0 +1,29 @@
+--- a/audio-windows/adapter.cpp
++++ b/audio-windows/adapter.cpp
+@@ -82,8 +82,8 @@
+ void Adapter::Free(PMDL mdl) {
+     ControlLock lock(&control);
+     if (!mdl || mdl != buffer) return;
+     Gate(connected ? STATUS_DEVICE_NOT_READY : STATUS_DEVICE_REMOVED);
+-    if (connected && powered && desired != KSSTATE_STOP) MochaBoardState(board, KSSTATE_STOP);
++    // BoardFree quiesces and drains. A buffer return is not a client STOP.
+     MochaBoardFree(board, buffer);
+     buffer = nullptr;
+     bufferBytes = 0;
+--- a/audio-speaker/board.c
++++ b/audio-speaker/board.c
+@@ -422,9 +422,13 @@
+     MOCHA_BOARD *b=(MOCHA_BOARD *)context;
+     KIRQL irql;
+     if (!b || !mdl) return;
+     KeWaitForSingleObject(&b->controls,Executive,KernelMode,FALSE,NULL);
+     if (mdl==b->mdl) {
+-        Latch(b,!NT_SUCCESS(Quiesce(b,FALSE)));
++        ULONG previous=b->state;
++        /* Always quiesce, even when a previous fault is already latched. */
++        if (!NT_SUCCESS(Quiesce(b,FALSE))) Latch(b,TRUE);
++        if (b->state!=previous)
++            KeSetEvent(&b->monitorWake,IO_NO_INCREMENT,FALSE);
+         irql=KeAcquireInterruptSpinLock(b->irq);
+         b->mdl=NULL; b->callback=NULL; b->cookie=NULL; b->bytes=0;
+         KeReleaseInterruptSpinLock(b->irq,irql);

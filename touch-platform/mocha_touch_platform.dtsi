@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-2.0+
+/* Include only in the Mocha touch WinPE build's U-Boot control tree.
+ * Keep I2C4's DM driver disabled. The firmware owns the complete controller
+ * using its existing SoC clock, reset and register bindings. The owner
+ * reserves both DDC pins before selecting the board I2C4 mux.
+ */
+/ {
+	mocha-touch-firmware {
+		compatible = "xiaomi,mocha-touch-firmware";
+		scl-gpios = <&gpio TEGRA_GPIO(V, 4) GPIO_ACTIVE_HIGH>;
+		sda-gpios = <&gpio TEGRA_GPIO(V, 5) GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio TEGRA_GPIO(K, 4) GPIO_ACTIVE_LOW>;
+		irq-gpios = <&gpio TEGRA_GPIO(R, 7) GPIO_ACTIVE_LOW>;
+	};
+};
+
+&{/i2c@7000c700} {
+	status = "disabled";
+	clock-frequency = <400000>;
+};

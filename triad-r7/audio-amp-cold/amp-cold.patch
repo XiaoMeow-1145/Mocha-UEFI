@@ -1,0 +1,115 @@
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -48,6 +48,7 @@
+ #define TFA_MUTE 0x0020u
+ #define TFA_ON   0x0018u /* AMPE and DCA */
+ #define TFA_SWS  0x1000u
++#define TFA_ACS  0x0800u /* "cold started" */
+ #define TFA_READY_MASK 0xad7eu /* AREFS WDS ACS SPKS MTPB CLKS OCDS UVDS OVDS OTDS PLLS */
+ #define TFA_READY      0x805eu
+ 
+@@ -168,6 +169,17 @@
+     TRY_IO(Rpc(b,addr,module,param,data,bytes,compare));
+     return RtlCompareMemory(data,compare,bytes)==bytes ? STATUS_SUCCESS : STATUS_DATA_ERROR;
+ }
++/* Diagnostic read; a failure here is recorded as 0xffff and is not the run's failure. */
++static VOID AmpNote(MOCHA_BOARD *b, ULONG side, ULONG slot, UCHAR reg)
++{
++    USHORT word=0xffff;
++    ULONG quiet=MochaDiag.quiet;
++    MochaDiag.quiet=1;
++    if (!NT_SUCCESS(Get16(b,amp[side],reg,&word))) word=0xffff;
++    MochaDiag.quiet=quiet;
++    MochaDiag.amp[side][slot]=0x80000000u|word;
++}
++
+ static NTSTATUS PrepareAmp(MOCHA_BOARD *b, ULONG side)
+ {
+     UCHAR addr=amp[side];
+@@ -209,13 +221,18 @@
+     TRY_IO(Profile(b,addr,0x81,0x0d,side?rightPreset:leftPreset,sizeof(leftPreset)));
+     TRY_IO(Profile(b,addr,0x82,0,musicEq,sizeof(musicEq)));
+     TRY_IO(Change16(b,addr,9,0x20,0x20)); /* latch settings, use factory Re */
++    AmpNote(b,side,0,0);
+     return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS CheckSide(MOCHA_BOARD *b, ULONG side, BOOLEAN active)
+ {
+     UCHAR addr=amp[side], dsp[3];
+-    TRY_IO(Expect(b,addr,0,TFA_READY_MASK,TFA_READY));
++    /* Field record 2026-12-22: "cold started" is still set 60 ms after the
++     * settings were latched while the output stage is off. Before the stage is
++     * enabled that one flag is not required; it is required again before unmute
++     * (EnablePair) and for as long as the amplifiers are active. */
++    TRY_IO(Expect(b,addr,0,(USHORT)(active ? TFA_READY_MASK : (TFA_READY_MASK & ~TFA_ACS)),TFA_READY));
+     /* Pinned tfa98xx_check_error: DSP crash sentinel at memory word 0x666. */
+     TRY_IO(Put16(b,addr,0x70,0));
+     TRY_IO(Put16(b,addr,0x71,0x666));
+@@ -239,17 +256,41 @@
+     return CheckSide(b,1,TRUE);
+ }
+ 
++/* With the output stage on and the soft mute still asserted, give the DSP up
++ * to 500 ms to drop "cold started". Any other not-ready bit ends the wait at
++ * once. The caller unmutes only on success. */
++static NTSTATUS Settle(MOCHA_BOARD *b, ULONG side)
++{
++    ULONG ms;
++    USHORT word=0;
++    for (ms=0;ms<=500;++ms) {
++        TRY_IO(Get16(b,amp[side],0,&word));
++        if (word==0xffff || (word&(TFA_READY_MASK&~TFA_ACS))!=TFA_READY || !(word&TFA_ACS)) break;
++        if (ms<500) DelayMs(1);
++    }
++    MochaDiag.amp[side][4]=0x80000000u|word;
++    MochaDiag.amp[side][5]=0x80000000u|ms;
++    if (word!=0xffff && (word&TFA_READY_MASK)==TFA_READY) return STATUS_SUCCESS;
++    DiagIo(amp[side],0,word,TFA_READY_MASK,TFA_READY);
++    return STATUS_DEVICE_PROTOCOL_ERROR;
++}
++
+ static NTSTATUS EnablePair(MOCHA_BOARD *b)
+ {
+     ULONG i;
+     if (b->validAmps!=3) return STATUS_DEVICE_NOT_READY;
+-    for (i=0;i<2;++i) TRY_IO(CheckSide(b,i,FALSE));
++    for (i=0;i<2;++i) {
++        AmpNote(b,i,1,0x70);
++        AmpNote(b,i,2,0);
++        TRY_IO(CheckSide(b,i,FALSE));
++    }
+     /* Both soft mutes remain asserted until BOTH stages acknowledge enable. */
+     for (i=0;i<2;++i) {
+         TRY_IO(Change16(b,amp[i],9,TFA_ON,TFA_ON));
+         TRY_IO(Expect(b,amp[i],9,0x7d,0x7c));
++        AmpNote(b,i,3,0);
+     }
+-    for (i=0;i<2;++i) TRY_IO(Expect(b,amp[i],0,TFA_READY_MASK,TFA_READY));
++    for (i=0;i<2;++i) TRY_IO(Settle(b,i));
+     for (i=0;i<2;++i) TRY_IO(Change16(b,amp[i],6,TFA_MUTE,0));
+     return MochaAmpsCheck(b);
+ }
+@@ -400,7 +441,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3447444d; /* "MDG4" */
++    MochaDiag.magic=0x3547444d; /* "MDG5" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -72,6 +72,11 @@
+      * (bit 31 set, length << 20, bit 16 read, address << 8, register), 0x1c and
+      * 0x60 before, last 0x68, 0x1c and 0x60 after, status, polling rounds. */
+     ULONG xferCount, busySeen, xfer[2][8];
++    /* Per amplifier (left, right), bit 31 set when filled: status register after
++     * the settings were latched, CF_CONTROLS (0x70) and status before the
++     * pre-enable check, status after the output stage was enabled, last status
++     * of the wait that follows, and that wait's length in ms. */
++    ULONG amp[2][6];
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+ VOID MochaDiagBegin(VOID);

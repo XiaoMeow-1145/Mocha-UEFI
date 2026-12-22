@@ -1,0 +1,47 @@
+--- a/audio-windows/adapter.cpp
++++ b/audio-windows/adapter.cpp
+@@ -90,6 +90,14 @@ void Adapter::Free(PMDL mdl) {
+     desired = KSSTATE_STOP;
+     CloseIfIdle();
+ }
++void Adapter::CloseEmptyStream() {
++    ControlLock lock(&control);
++    if (buffer || desired == KSSTATE_STOP) return;
++    // Quiesce without acknowledging a fault. The next stream owns its own state.
++    if (connected && powered)
++        (void)MochaBoardState(board, MOCHA_BOARD_SUSPEND);
++    desired = KSSTATE_STOP;
++}
+ NTSTATUS Adapter::State(KSSTATE next) {
+     if (static_cast<ULONG>(next) > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
+     ControlLock lock(&control);
+--- a/audio-windows/endpoint.h
++++ b/audio-windows/endpoint.h
+@@ -59,6 +59,7 @@ public:
+     NTSTATUS Allocate(ULONG requested, ULONG periods, MOCHA_PERIOD_ELAPSED elapsed,
+                       PVOID cookie, PMDL* mdl, PULONG bytes, MEMORY_CACHING_TYPE* cache);
+     void Free(PMDL mdl);
++    void CloseEmptyStream();
+     NTSTATUS State(KSSTATE next);
+     NTSTATUS Position(PKSAUDIO_POSITION position);
+ };
+--- a/audio-windows/stream.cpp
++++ b/audio-windows/stream.cpp
+@@ -39,6 +39,7 @@ public:
+     }
+     ~Stream() {
+         if (buffer) adapter->Free(buffer);
++        else adapter->CloseEmptyStream();
+         while (!IsListEmpty(&events)) {
+             auto link = RemoveHeadList(&events);
+             ExFreePoolWithTag(CONTAINING_RECORD(link, Notification, link), PoolTag);
+--- a/audio-windows/board.h
++++ b/audio-windows/board.h
+@@ -26,6 +26,6 @@ VOID MochaBoardFree(PVOID board, PMDL mdl);
+ VOID MochaBoardFree(PVOID board, PMDL mdl);
+ /* PASSIVE_LEVEL. KSSTATE_STOP=0, ACQUIRE=1, PAUSE=2, RUN=3. Propagate errors
+  * from clock, bus, power, amplifier or engine setup to the audio client. */
+-/* Internal adapter-only D3 transition: quiesce without clearing a fault. */
++/* Adapter-only quiesce for D3 or final empty-stream release; preserves faults. */
+ #define MOCHA_BOARD_SUSPEND 4u
+ NTSTATUS MochaBoardState(PVOID board, ULONG ksState);

@@ -1,0 +1,60 @@
+--- a/hw/sd/sdhci-pci.c
++++ b/hw/sd/sdhci-pci.c
+@@ -18,6 +18,7 @@
+ #include "qemu/osdep.h"
+ #include "qapi/error.h"
+ #include "qemu/module.h"
++#include "migration/vmstate.h"
+ #include "hw/qdev-properties.h"
+ #include "hw/sd/sdhci.h"
+ #include "sdhci-internal.h"
+@@ -54,6 +55,30 @@ static void sdhci_pci_exit(PCIDevice *dev)
+     sdhci_uninitfn(s);
+ }
+ 
++/* The common SDHCI vmstate describes the controller, not its PCI function. */
++typedef struct SDHCIPCIState {
++    SDHCIState parent_obj;
++} SDHCIPCIState;
++
++static const VMStateDescription sdhci_pci_vmstate = {
++    .name = "sdhci-pci",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (VMStateField[]) {
++        VMSTATE_PCI_DEVICE(parent_obj.pcidev, SDHCIPCIState),
++        VMSTATE_STRUCT(parent_obj, SDHCIPCIState, 0, sdhci_vmstate,
++                       SDHCIState),
++        /* UHS-I state omitted by the QEMU 8.2 common controller stream. */
++        VMSTATE_UINT16(parent_obj.hostctl2, SDHCIPCIState),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static bool sdhci_pci_has_native_vmstate(Object *obj, Error **errp)
++{
++    return true;
++}
++
+ static void sdhci_pci_class_init(ObjectClass *klass, void *data)
+ {
+     DeviceClass *dc = DEVICE_CLASS(klass);
+@@ -67,6 +92,9 @@ static void sdhci_pci_class_init(ObjectClass *klass, void *data)
+     device_class_set_props(dc, sdhci_pci_properties);
+ 
+     sdhci_common_class_init(klass, data);
++    dc->vmsd = &sdhci_pci_vmstate;
++    object_class_property_add_bool(klass, "x-native-pci-vmstate",
++                                   sdhci_pci_has_native_vmstate, NULL);
+ }
+ 
+ static const TypeInfo sdhci_pci_types[] = {
+@@ -74,7 +102,7 @@ static const TypeInfo sdhci_pci_types[] = {
+     {
+         .name           = TYPE_PCI_SDHCI,
+         .parent         = TYPE_PCI_DEVICE,
+-        .instance_size  = sizeof(SDHCIState),
++        .instance_size  = sizeof(SDHCIPCIState),
+         .class_init     = sdhci_pci_class_init,
+         .interfaces     = (InterfaceInfo[]) {
+             { INTERFACE_CONVENTIONAL_PCI_DEVICE },

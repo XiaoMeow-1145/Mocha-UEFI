@@ -1,0 +1,41 @@
+Mocha integrated speaker driver for Windows ARM32 build 15035
+
+The tablet enumerates the audio device ACPI\MOCH0002. On December 9, 2026, the
+field driver loaded and both audio services were running. Windows reported the
+board render endpoint as NOTPRESENT (4) and found zero active playback endpoints.
+On the same board, an earlier run accepted 48 kHz stereo PCM in its full format
+and rejected the short PCM capability query.
+
+The enclosed unsigned ARMNT driver corrects short-format discovery. It also
+retains playback fault handling and clears a closed stream's pending state
+before the next power transition. It requires split audio clock/reset resources. The candidate
+has undergone host checks. Endpoint activation and audible stereo playback on
+the tablet require a subsequent independent RAM test.
+
+Publisher inputs and return
+
+1. Check the SHA-256 of each input against manifest.json. Copy
+   MochaAud.sys.unsigned.bin to MochaAud.sys and MochaAud.inf.reference.bin to
+   MochaAud.inf. Keep the supplied INF byte-exact, including its encoding.
+2. Review the linked driver. The current return verifier accepts an embedded
+   signature on this exact program and a signed catalog under the field
+   publisher certificate identified in manifest.json. The host verifier
+   permits only the PE checksum, security directory and appended certificate
+   table to change during signing. Compute the catalog for the final named
+   MochaAud.inf and MochaAud.sys, then sign the catalog. The existing host
+   catalog reader supports a single SHA-256/RSA PKCS#1 v1.5 primary signer
+   and its embedded certificate. Other signing formats, including a timestamped
+   catalog, require separate verification under the existing Windows policy.
+3. Return one directory containing MochaAud.cat, MochaAud.inf and MochaAud.sys.
+   Keep the unsigned reference and the board table with the requester for
+   independent comparison. The existing R6 release tool created a fresh key
+   for each release. Access to a signer for the field certificate is unconfirmed.
+
+Board integration reference
+
+DSDT-1cpu-audio-split.aml is the complete 659-byte single-CPU reference DSDT.
+It assigns audio the clock/reset ranges 0x60006000 through 0x6000627F and
+0x60006298 through 0x600064FF. The intervening 24 bytes belong to GPU fields.
+Use this table separately for the host return check. The intended field test
+checks the loaded driver, assigned resources, both PCM queries, and the board
+endpoint state. Actual left and right output are evaluated when it is ACTIVE.

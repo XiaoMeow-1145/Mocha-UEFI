@@ -1,0 +1,73 @@
+diff --git a/cmd/Kconfig b/cmd/Kconfig
+--- a/cmd/Kconfig
++++ b/cmd/Kconfig
+@@ -2304,7 +2304,16 @@
+ 	  Mount the build-provided GPT/FAT disk image in RAM and launch an
+ 	  ARM32 EFI application with its source device path.
+ 
+-config QEMU_WINPROBE_UC_RAM
++config MOCHA_WINPROBE_USB1
++	bool "Mocha WinPE USB keyboard handoff"
++	depends on CMD_MOCHA_WINPROBE && TARGET_MOCHA && USB_EHCI_TEGRA && DM_I2C
++	help
++	  Enable winprobe acpi-usb on the Xiaomi Mi Pad 1. Detect a passive
++	  OTG cable, power the connector and hand the halted EHCI host to
++	  Windows through ACPI. If USB1 is unavailable, the RAM-resident
++	  Windows PE boot proceeds with the base ACPI tables.
++
++config QEMU_WINPROBE_UC_RAM
+ 	bool "Advertise a UC-capable RAM window on ARM32 QEMU virt"
+ 	depends on CMD_MOCHA_WINPROBE && TARGET_QEMU_ARM_32BIT
+ 	help
+diff --git a/cmd/Makefile b/cmd/Makefile
+--- a/cmd/Makefile
++++ b/cmd/Makefile
+@@ -33,7 +33,19 @@
+ obj-$(CONFIG_CMD_BLOBLIST) += bloblist.o
+ obj-$(CONFIG_CMD_BLOCK_CACHE) += blkcache.o
+ obj-$(CONFIG_CMD_MOCHA_WINPROBE) += mocha_winprobe.o mocha_winacpi.o
+-$(obj)/mocha_winprobe.o: $(obj)/mocha_winprobe_disk.gz
++$(obj)/mocha_winprobe.o: $(obj)/mocha_winprobe_disk.gz
++
++ifeq ($(CONFIG_MOCHA_WINPROBE_USB1),y)
++obj-y += mocha_winusb.o mocha_usb_power.o
++CFLAGS_mocha_winacpi.o += -I$(obj)
++$(obj)/mocha_winacpi.o: $(obj)/mocha_usb1_generated.c
++# iASL's local diagnostic pragmas must reach it before any C preprocessing.
++$(obj)/mocha_usb1_generated.c: $(src)/mocha_usb1.asl
++	$(Q)iasl -we -tc -p $@ $<
++	$(Q)mv $(patsubst %.c,%.hex,$@) $@
++targets += mocha_usb1_generated.c mocha_usb1_generated.aml
++endif
++
+ obj-$(CONFIG_CMD_BMP) += bmp.o
+ obj-$(CONFIG_CMD_BOOTCOUNT) += bootcount.o
+ obj-$(CONFIG_CMD_BOOTEFI) += bootefi.o
+diff --git a/arch/arm/dts/tegra124-xiaomi-mocha.dts b/arch/arm/dts/tegra124-xiaomi-mocha.dts
+--- a/arch/arm/dts/tegra124-xiaomi-mocha.dts
++++ b/arch/arm/dts/tegra124-xiaomi-mocha.dts
+@@ -387,7 +387,23 @@
+ 		};
+ 	};
+ 
+-	pwr_i2c: i2c@7000d000 {
++#ifdef CONFIG_MOCHA_WINPROBE_USB1
++	/* The BQ24192 on the GEN2 bus supplies the connector in OTG mode. */
++	i2c@7000c400 {
++		status = "okay";
++		clock-frequency = <400000>;
++	};
++
++	usb-phy@7d000000 {
++		status = "okay";
++		dr_mode = "otg";
++		nvidia,xcvr-lsfslew = <2>;
++		nvidia,xcvr-lsrslew = <2>;
++		vbus-supply = <&avdd_usb>;
++	};
++#endif
++
++	pwr_i2c: i2c@7000d000 {
+ 		status = "okay";
+ 		clock-frequency = <400000>;
+ 

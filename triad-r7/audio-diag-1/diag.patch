@@ -1,0 +1,248 @@
+--- a/audio-speaker/board.c
++++ b/audio-speaker/board.c
+@@ -1,4 +1,5 @@
+ #include <ntifs.h> /* IoGetDeviceAttachmentBaseRef returns a referenced PDO. */
++#define MOCHA_FILE 1
+ #include "mocha_speaker.h"
+ #include "ring.h"
+ 
+@@ -203,6 +204,8 @@
+ {
+     ULONG bytes=z-a;
+     ULONGLONG actual,expected,tolerance;
++    MochaDiag.progressBytes=bytes;
++    MochaDiag.progress100ns=t1>t0 && t1-t0<0xffffffffu ? (ULONG)(t1-t0) : 0;
+     if (!bytes || t1<=t0 || t1-t0<400000 || t1-t0>20000000) return STATUS_IO_TIMEOUT;
+     expected=(t1-t0)*192000; /* 48,000 frames/s x 4 bytes */
+     actual=(ULONGLONG)bytes*10000000;
+@@ -319,14 +322,21 @@
+         KeWaitForSingleObject(&b->controls,Executive,KernelMode,FALSE,NULL);
+         if (b->closing) { KeReleaseMutex(&b->controls,FALSE); break; }
+         if (expired && b->state==3 && !b->fault) {
++            MochaDiagBegin();
++            MochaDiag.step=20;
+             status=MonitorProgress(b);
+             held=FALSE;
+             if (NT_SUCCESS(status)) {
++                MochaDiag.step=21;
+                 status=MochaBusEnter(b);
+                 held=NT_SUCCESS(status);
+-                if (held) status=MochaAmpsCheck(b);
++                if (held) { MochaDiag.step=22; status=MochaAmpsCheck(b); }
++            }
++            if (!NT_SUCCESS(status)) {
++                if (held) MochaDiagSnapshot(b,(BOOLEAN)(MochaDiag.step==22));
++                MochaDiagSave(b,2,3,status);
++                (void)Quiesce(b,held); Latch(b,TRUE);
+             }
+-            if (!NT_SUCCESS(status)) { (void)Quiesce(b,held); Latch(b,TRUE); }
+             if (held) MochaBusLeave(b);
+         }
+         armed=(b->state==3 && !b->fault);
+@@ -343,6 +353,7 @@
+     ULONG previous;
+     if (!b || next>MOCHA_BOARD_SUSPEND) return STATUS_INVALID_PARAMETER;
+     KeWaitForSingleObject(&b->controls,Executive,KernelMode,FALSE,NULL);
++    MochaDiagBegin();
+     previous=b->state;
+     if (next==0 || next==MOCHA_BOARD_SUSPEND) {
+         status=Quiesce(b,FALSE);
+@@ -354,19 +365,23 @@
+     if (next==b->state) goto done;
+     if (next!=3 && !b->running) { b->state=next; goto done; }
+     if (next==3 && !b->mdl) { status=STATUS_INVALID_DEVICE_STATE; goto done; }
++    MochaDiag.step=1;
+     status=MochaBusEnter(b);
+     if (!NT_SUCCESS(status)) goto failed;
+     busHeld=TRUE;
+     if (next==3) {
++        BOOLEAN clocked=FALSE;
+         if (!b->started) {
+-            status=MochaSocAvailable(b);
+-            if (NT_SUCCESS(status)) status=MochaParkPair(b);
+-            if (NT_SUCCESS(status)) status=MochaSocOn(b);
+-            if (NT_SUCCESS(status)) status=MochaCodecOn(b);
+-            if (NT_SUCCESS(status)) status=StartEngine(b);
+-        } else ResumeEngine(b);
+-        if (NT_SUCCESS(status)) status=VerifyProgress(b);
+-        if (NT_SUCCESS(status)) status=MochaAmpsMute(b,FALSE);
++            MochaDiag.step=2; status=MochaSocAvailable(b);
++            if (NT_SUCCESS(status)) { MochaDiag.step=3; status=MochaParkPair(b); }
++            if (NT_SUCCESS(status)) { MochaDiag.step=4; status=MochaSocOn(b); }
++            if (NT_SUCCESS(status)) { MochaDiag.step=5; status=MochaCodecOn(b); }
++            if (NT_SUCCESS(status)) { MochaDiag.step=6; status=StartEngine(b); }
++        } else { MochaDiag.step=7; ResumeEngine(b); }
++        if (NT_SUCCESS(status)) { MochaDiag.step=8; status=VerifyProgress(b); clocked=(BOOLEAN)NT_SUCCESS(status); }
++        if (NT_SUCCESS(status)) { MochaDiag.step=9; status=MochaAmpsMute(b,FALSE); }
++        if (NT_SUCCESS(status)) MochaDiag.step=10;
++        MochaDiagSnapshot(b,clocked);
+     } else {
+         status=MochaAmpsMute(b,TRUE);
+         if (NT_SUCCESS(status)) PauseEngine(b);
+@@ -377,6 +392,7 @@
+     Latch(b,TRUE);
+ done:
+     if (busHeld) MochaBusLeave(b);
++    MochaDiagSave(b,next==3 ? 1 : 0,next,status);
+     if (b->state!=previous) KeSetEvent(&b->monitorWake,IO_NO_INCREMENT,FALSE);
+     KeReleaseMutex(&b->controls,FALSE);
+     return status;
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -1,3 +1,4 @@
++#define MOCHA_FILE 2
+ #include "mocha_speaker.h"
+ #include "profiles.h"
+ 
+@@ -17,6 +18,12 @@
+     UCHAR data[2] = {(UCHAR)(value >> 8), (UCHAR)value};
+     return MochaBusPut(b, addr, reg, data, 2);
+ }
++MOCHA_DIAG MochaDiag;
++static VOID DiagIo(UCHAR addr, UCHAR reg, USHORT got, USHORT mask, USHORT want)
++{
++    if (MochaDiag.quiet || MochaDiag.ioAddr) return;
++    MochaDiag.ioAddr=addr; MochaDiag.ioReg=reg; MochaDiag.ioGot=got; MochaDiag.ioMask=mask; MochaDiag.ioWant=want;
++}
+ static NTSTATUS Change16(MOCHA_BOARD *b, UCHAR addr, UCHAR reg, USHORT mask, USHORT value)
+ {
+     USHORT prev;
+@@ -26,12 +33,13 @@
+ static NTSTATUS Wait16(MOCHA_BOARD *b, UCHAR addr, UCHAR reg, USHORT mask, USHORT value, ULONG ms)
+ {
+     ULONG i;
+-    USHORT word;
++    USHORT word=0;
+     for (i = 0; i <= ms; ++i) {
+         TRY_IO(Get16(b, addr, reg, &word));
+         if ((word & mask) == value) return STATUS_SUCCESS;
+         if (i < ms) DelayMs(1);
+     }
++    DiagIo(addr,reg,word,mask,value);
+     return STATUS_IO_TIMEOUT;
+ }
+ 
+@@ -47,7 +55,9 @@
+ {
+     USHORT word;
+     TRY_IO(Get16(b,addr,reg,&word));
+-    return word!=0xffff && (word&mask)==value ? STATUS_SUCCESS : STATUS_DEVICE_PROTOCOL_ERROR;
++    if (word!=0xffff && (word&mask)==value) return STATUS_SUCCESS;
++    DiagIo(addr,reg,word,mask,value);
++    return STATUS_DEVICE_PROTOCOL_ERROR;
+ }
+ 
+ typedef struct { UCHAR reg; USHORT value; } REG_VALUE;
+@@ -330,3 +340,76 @@
+     b->codecOn=FALSE;
+     return STATUS_SUCCESS;
+ }
++
++/* ---- Diagnostics only. Reads registers and writes one registry value. ---- */
++VOID MochaDiagBegin(VOID)
++{
++    ULONG seq=MochaDiag.seq;
++    RtlZeroMemory(&MochaDiag,sizeof(MochaDiag));
++    MochaDiag.seq=seq;
++}
++VOID MochaDiagFail(ULONG file, ULONG line, NTSTATUS status)
++{
++    if (MochaDiag.quiet || MochaDiag.failLine) return;
++    MochaDiag.failFile=file; MochaDiag.failLine=line; MochaDiag.failStatus=(ULONG)status;
++}
++static ULONG Peek(MOCHA_BOARD *b, UCHAR addr, UCHAR reg, BOOLEAN *alive)
++{
++    UCHAR data[2];
++    NTSTATUS status;
++    if (!*alive) return 0xdead0000u;
++    status=MochaBusGet(b,addr,reg,data,2);
++    if (!NT_SUCCESS(status)) { *alive=FALSE; return 0xbad00000u | ((ULONG)status & 0xfffff); }
++    return ((ULONG)data[0] << 8) | data[1];
++}
++/* Call with the I2C1 bus held. serialClock: the codec's bit clock was just seen running. */
++VOID MochaDiagSnapshot(MOCHA_BOARD *b, BOOLEAN serialClock)
++{
++    static const UCHAR rtRegs[]={0xfe,0xff,0x61,0x62,0x63,0x64,0x65,0x66,0x70,0x73,0x80,0x81,0x82,0xfa};
++    static const UCHAR ampRegs[]={0,3,4,6,9,0x0a,0x80};
++    static const USHORT carRegs[]={0x10,0x360,0x1d8,0x3d0,0x3ec,0x49c,0x4a0};
++    ULONG i, side, n=0;
++    BOOLEAN alive=TRUE, engine=(BOOLEAN)(b->socOn && b->started);
++    MochaDiag.quiet=1;
++    for (i=0;i<sizeof(rtRegs);++i) MochaDiag.snap[n++]=Peek(b,RT,rtRegs[i],&alive);
++    for (side=0;side<2;++side) {
++        alive=TRUE;
++        for (i=0;i<sizeof(ampRegs);++i) MochaDiag.snap[n++]=Peek(b,amp[side],ampRegs[i],&alive);
++    }
++    for (i=0;i<sizeof(carRegs)/sizeof(carRegs[0]);++i)
++        MochaDiag.snap[n++]=(ULONG)carRegs[i]+4<=b->carBytes ? Reg(b,Car,carRegs[i]) : 0xdead0001u;
++    MochaDiag.snap[n++]=engine ? Reg(b,Apbif,0) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,Apbif,8) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,Apbif,0x14) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,DmaGlobal,0) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,DmaChannel,0) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,DmaChannel,4) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,DmaChannel,0x24) : 0xdead0002u;
++    MochaDiag.snap[n++]=engine ? Reg(b,I2sRoute,0) : 0xdead0002u;
++    /* Never read I2S0 unless its sync clock was just measured. */
++    MochaDiag.snap[n++]=engine && serialClock ? Reg(b,I2s,0) : 0xdead0003u;
++    MochaDiag.snap[n++]=engine && serialClock ? Reg(b,I2s,8) : 0xdead0003u;
++    MochaDiag.snap[n++]=engine && serialClock ? Reg(b,I2s,0x14) : 0xdead0003u;
++    MochaDiag.snaps=n;
++    MochaDiag.quiet=0;
++}
++/* kind: 0 other state change, 1 RUN request, 2 monitor fault. PASSIVE_LEVEL, controls held. */
++VOID MochaDiagSave(MOCHA_BOARD *b, ULONG kind, ULONG next, NTSTATUS status)
++{
++    static BOOLEAN firstSaved;
++    static WCHAR key[]=L"MochaAud\\Diag";
++    static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
++    if (kind>2) return;
++    MochaDiag.magic=0x3147444d; /* "MDG1" */
++    MochaDiag.seq++;
++    MochaDiag.next=next;
++    MochaDiag.status=(ULONG)status;
++    MochaDiag.flags=b->state | (b->started?0x100:0) | (b->running?0x200:0) | (b->codecOn?0x400:0) |
++        (b->socOn?0x800:0) | (b->fault?0x1000:0) | ((ULONG)b->touchedAmps<<16) | ((ULONG)b->validAmps<<20);
++    (void)RtlCreateRegistryKey(RTL_REGISTRY_SERVICES,key);
++    (void)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES,key,names[kind],REG_BINARY,&MochaDiag,sizeof(MochaDiag));
++    if (kind && !NT_SUCCESS(status) && !firstSaved) {
++        firstSaved=TRUE;
++        (void)RtlWriteRegistryValue(RTL_REGISTRY_SERVICES,key,L"FirstFail",REG_BINARY,&MochaDiag,sizeof(MochaDiag));
++    }
++}
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -53,7 +53,25 @@
+     delay.QuadPart = -(LONGLONG)ms * 10000;
+     KeDelayExecutionThread(KernelMode, FALSE, &delay);
+ }
+-#define TRY_IO(expression) do { NTSTATUS ioStatus = (expression); if (!NT_SUCCESS(ioStatus)) return ioStatus; } while (0)
++/* Diagnostic record, saved to Services\\MochaAud\\Diag. It changes no decision. */
++#define MOCHA_DIAG_SNAPS 48
++typedef struct {
++    ULONG magic, seq, next, status, step, flags;
++    ULONG failFile, failLine, failStatus;
++    ULONG ioAddr, ioReg, ioGot, ioMask, ioWant;
++    ULONG progressBytes, progress100ns;
++    ULONG quiet, snaps;
++    ULONG snap[MOCHA_DIAG_SNAPS];
++} MOCHA_DIAG;
++extern MOCHA_DIAG MochaDiag;
++VOID MochaDiagBegin(VOID);
++VOID MochaDiagFail(ULONG file, ULONG line, NTSTATUS status);
++VOID MochaDiagSnapshot(MOCHA_BOARD *b, BOOLEAN serialClock);
++VOID MochaDiagSave(MOCHA_BOARD *b, ULONG kind, ULONG next, NTSTATUS status);
++#ifndef MOCHA_FILE
++#define MOCHA_FILE 0
++#endif
++#define TRY_IO(expression) do { NTSTATUS ioStatus = (expression); if (!NT_SUCCESS(ioStatus)) { MochaDiagFail(MOCHA_FILE, __LINE__, ioStatus); return ioStatus; } } while (0)
+ NTSTATUS MochaSocAvailable(MOCHA_BOARD *b);
+ NTSTATUS MochaParkPair(MOCHA_BOARD *b);
+ NTSTATUS MochaSocOn(MOCHA_BOARD *b);
+--- a/audio-speaker/tegra.c
++++ b/audio-speaker/tegra.c
+@@ -1,3 +1,4 @@
++#define MOCHA_FILE 3
+ #include "mocha_speaker.h"
+ 
+ #define I2S_BIT (1u << 30)

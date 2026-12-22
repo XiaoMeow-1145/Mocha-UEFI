@@ -1,0 +1,24 @@
+--- a/target/arm/helper.c
++++ b/target/arm/helper.c
+@@ -7218,6 +7218,21 @@ static void define_pmu_regs(ARMCPU *cpu)
+         g_free(pmevtyper_name);
+         g_free(pmevtyper_el0_name);
+     }
++    if (!arm_feature(&cpu->env, ARM_FEATURE_V8) &&
++        arm_feature(&cpu->env, ARM_FEATURE_PMU) &&
++        FIELD_EX32(cpu->isar.id_dfr0, ID_DFR0, PERFMON) == 2) {
++        /* PMUv2 exposes the common event IDs through AArch32 CP15. */
++        ARMCPRegInfo pmuv2_ids[] = {
++            { .name = "PMCEID0", .state = ARM_CP_STATE_AA32,
++              .cp = 15, .crn = 9, .crm = 12, .opc2 = 6,
++              .access = PL0_R, .accessfn = pmreg_access, .type = ARM_CP_CONST,
++              .resetvalue = extract64(cpu->pmceid0, 0, 32) },
++            { .name = "PMCEID1", .state = ARM_CP_STATE_AA32,
++              .cp = 15, .crn = 9, .crm = 12, .opc2 = 7,
++              .access = PL0_R, .accessfn = pmreg_access, .type = ARM_CP_CONST },
++        };
++        define_arm_cp_regs(cpu, pmuv2_ids);
++    }
+     if (cpu_isar_feature(aa32_pmuv3p1, cpu)) {
+         ARMCPRegInfo v81_pmu_regs[] = {
+             { .name = "PMCEID2", .state = ARM_CP_STATE_AA32,

@@ -1,0 +1,914 @@
+--- a/hw/arm/virt.c
++++ b/hw/arm/virt.c
+@@ -37,6 +37,7 @@
+ #include "hw/arm/boot.h"
+ #include "hw/arm/primecell.h"
+ #include "hw/arm/virt.h"
++#include "hw/timer/tegra30_time.h"
+ #include "hw/block/flash.h"
+ #include "hw/vfio/vfio-calxeda-xgmac.h"
+ #include "hw/vfio/vfio-amd-xgbe.h"
+@@ -2022,6 +2023,105 @@
+     }
+ }
+ 
++static void virt_add_ram(VirtMachineState *vms, MemoryRegion *sysmem)
++{
++    static const hwaddr mmio_pages[] = { TEGRA30_TIMER_BASE, TEGRA30_RTC_BASE };
++    MachineState *ms = MACHINE(vms);
++    hwaddr ram_base = vms->memmap[VIRT_MEM].base;
++    hwaddr ram_end = ram_base + ms->ram_size;
++    hwaddr start = ram_base;
++
++    if (!vms->tegra30_timer) {
++        memory_region_add_subregion(sysmem, ram_base, ms->ram);
++        return;
++    }
++    /* Exclude whole MMIO pages, including bytes outside the device windows. */
++    for (unsigned i = 0; i <= ARRAY_SIZE(mmio_pages) && start < ram_end; i++) {
++        hwaddr end = i == ARRAY_SIZE(mmio_pages) ? ram_end :
++                     MIN(ram_end, mmio_pages[i]);
++        MemoryRegion *bank = g_new(MemoryRegion, 1);
++        g_autofree char *name = g_strdup_printf("virt.ram.bank%u", i);
++
++        memory_region_init_alias(bank, OBJECT(vms), name, ms->ram,
++                                 start - ram_base, end - start);
++        memory_region_add_subregion(sysmem, start, bank);
++        start = end + 4 * KiB;
++    }
++}
++
++static void virt_tegra30_clock(void *fdt, const char *node,
++                               uint32_t phandle, uint32_t freq)
++{
++    qemu_fdt_add_subnode(fdt, node);
++    qemu_fdt_setprop_string(fdt, node, "compatible", "fixed-clock");
++    qemu_fdt_setprop_cell(fdt, node, "#clock-cells", 0);
++    qemu_fdt_setprop_cell(fdt, node, "clock-frequency", freq);
++    qemu_fdt_setprop_cell(fdt, node, "phandle", phandle);
++}
++
++static void virt_tegra30_reserved_page(void *fdt, const char *node, hwaddr base)
++{
++    qemu_fdt_add_subnode(fdt, node);
++    qemu_fdt_setprop_sized_cells(fdt, node, "reg", 2, base, 2, 4 * KiB);
++    qemu_fdt_setprop(fdt, node, "no-map", NULL, 0);
++}
++
++static void create_tegra30_time(VirtMachineState *vms)
++{
++    static const unsigned timer_irqs[] = { TEGRA30_TIMER_SPI_LIST };
++    static const char timer_compat[] = "nvidia,tegra30-timer\0nvidia,tegra20-timer";
++    static const char rtc_compat[] = "nvidia,tegra30-rtc\0nvidia,tegra20-rtc";
++    static const char timer_node[] = "/timer@60005000";
++    static const char rtc_node[] = "/rtc@7000e000";
++    void *fdt = MACHINE(vms)->fdt;
++    uint32_t rtc_clock = qemu_fdt_alloc_phandle(fdt);
++    uint32_t timer_clock = qemu_fdt_alloc_phandle(fdt);
++    uint32_t irq_cells[ARRAY_SIZE(timer_irqs) * 3];
++    SysBusDevice *timer = SYS_BUS_DEVICE(qdev_new(TYPE_TEGRA30_TIMER));
++
++    sysbus_realize_and_unref(timer, &error_fatal);
++    sysbus_mmio_map(timer, 0, TEGRA30_TIMER_BASE);
++    for (unsigned i = 0; i < ARRAY_SIZE(timer_irqs); i++) {
++        sysbus_connect_irq(timer, i, qdev_get_gpio_in(vms->gic, timer_irqs[i]));
++        irq_cells[3 * i] = cpu_to_be32(GIC_FDT_IRQ_TYPE_SPI);
++        irq_cells[3 * i + 1] = cpu_to_be32(timer_irqs[i]);
++        irq_cells[3 * i + 2] = cpu_to_be32(GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    }
++    sysbus_create_simple(TYPE_TEGRA30_RTC, TEGRA30_RTC_BASE,
++                         qdev_get_gpio_in(vms->gic, TEGRA30_RTC_SPI));
++
++    virt_tegra30_clock(fdt, "/tegra30-timer-clock", timer_clock,
++                       TEGRA30_TIMER_CLK_HZ);
++    virt_tegra30_clock(fdt, "/tegra30-rtc-clock", rtc_clock, TEGRA30_RTC_CLK_HZ);
++
++    qemu_fdt_add_subnode(fdt, timer_node);
++    qemu_fdt_setprop(fdt, timer_node, "compatible", timer_compat,
++                     sizeof(timer_compat));
++    qemu_fdt_setprop_sized_cells(fdt, timer_node, "reg",
++                                 2, TEGRA30_TIMER_BASE, 2, TEGRA30_TIMER_SIZE);
++    qemu_fdt_setprop_cell(fdt, timer_node, "interrupt-parent", vms->gic_phandle);
++    qemu_fdt_setprop(fdt, timer_node, "interrupts", irq_cells, sizeof(irq_cells));
++    qemu_fdt_setprop_cell(fdt, timer_node, "clocks", timer_clock);
++
++    qemu_fdt_add_subnode(fdt, rtc_node);
++    qemu_fdt_setprop(fdt, rtc_node, "compatible", rtc_compat, sizeof(rtc_compat));
++    qemu_fdt_setprop_sized_cells(fdt, rtc_node, "reg",
++                                 2, TEGRA30_RTC_BASE, 2, TEGRA30_RTC_SIZE);
++    qemu_fdt_setprop_cell(fdt, rtc_node, "interrupt-parent", vms->gic_phandle);
++    qemu_fdt_setprop_cells(fdt, rtc_node, "interrupts", GIC_FDT_IRQ_TYPE_SPI,
++                           TEGRA30_RTC_SPI, GIC_FDT_IRQ_FLAGS_LEVEL_HI);
++    qemu_fdt_setprop_cell(fdt, rtc_node, "clocks", rtc_clock);
++
++    qemu_fdt_add_subnode(fdt, "/reserved-memory");
++    qemu_fdt_setprop_cell(fdt, "/reserved-memory", "#address-cells", 2);
++    qemu_fdt_setprop_cell(fdt, "/reserved-memory", "#size-cells", 2);
++    qemu_fdt_setprop(fdt, "/reserved-memory", "ranges", NULL, 0);
++    virt_tegra30_reserved_page(fdt, "/reserved-memory/tegra30-timer@60005000",
++                               TEGRA30_TIMER_BASE);
++    virt_tegra30_reserved_page(fdt, "/reserved-memory/tegra30-rtc@7000e000",
++                               TEGRA30_RTC_BASE);
++}
++
+ static void machvirt_init(MachineState *machine)
+ {
+     VirtMachineState *vms = VIRT_MACHINE(machine);
+@@ -2074,6 +2174,14 @@
+      * KVM is not available yet
+      */
+     finalize_gic_version(vms);
++
++    if (vms->tegra30_timer) {
++        /* Free the Tegra SPIs 1, 2, 41, 42, 121, and 122. */
++        vms->irqmap[VIRT_PLATFORM_BUS] = 128; /* 128 through 191 */
++        vms->irqmap[VIRT_MMIO] = 192; /* 192 through 223 */
++        vms->irqmap[VIRT_UART] = 224;
++        vms->irqmap[VIRT_RTC] = 225;
++    }
+ 
+     if (vms->secure) {
+         /*
+@@ -2260,8 +2368,7 @@
+     fdt_add_timer_nodes(vms);
+     fdt_add_cpu_nodes(vms);
+ 
+-    memory_region_add_subregion(sysmem, vms->memmap[VIRT_MEM].base,
+-                                machine->ram);
++    virt_add_ram(vms, sysmem);
+ 
+     virt_flash_fdt(vms, sysmem, secure_sysmem ?: sysmem);
+ 
+@@ -2286,6 +2393,9 @@
+     vms->highmem_ecam &= (!firmware_loaded || aarch64);
+ 
+     create_rtc(vms);
++    if (vms->tegra30_timer) {
++        create_tegra30_time(vms);
++    }
+ 
+     create_pcie(vms);
+ 
+@@ -2351,6 +2461,16 @@
+     VirtMachineState *vms = VIRT_MACHINE(obj);
+ 
+     vms->secure = value;
++}
++
++static bool virt_get_tegra30_timer(Object *obj, Error **errp)
++{
++    return VIRT_MACHINE(obj)->tegra30_timer;
++}
++
++static void virt_set_tegra30_timer(Object *obj, bool value, Error **errp)
++{
++    VIRT_MACHINE(obj)->tegra30_timer = value;
+ }
+ 
+ static bool virt_get_virt(Object *obj, Error **errp)
+@@ -2991,6 +3111,11 @@
+                                                 "Set on/off to enable/disable the ARM "
+                                                 "Security Extensions (TrustZone)");
+ 
++    object_class_property_add_bool(oc, "tegra30-timer", virt_get_tegra30_timer,
++                                   virt_set_tegra30_timer);
++    object_class_property_set_description(oc, "tegra30-timer",
++        "Enable Tegra30 timer and RTC at their hardware addresses");
++
+     object_class_property_add_bool(oc, "virtualization", virt_get_virt,
+                                    virt_set_virt);
+     object_class_property_set_description(oc, "virtualization",
+@@ -3152,7 +3277,7 @@
+     /* Supply kaslr-seed and rng-seed by default */
+     vms->dtb_randomness = true;
+ 
+-    vms->irqmap = a15irqmap;
++    memcpy(vms->irqmap, a15irqmap, sizeof(a15irqmap));
+ 
+     virt_flash_create(vms);
+ 
+--- a/include/hw/arm/virt.h
++++ b/include/hw/arm/virt.h
+@@ -139,6 +139,7 @@
+     FWCfgState *fw_cfg;
+     PFlashCFI01 *flash[2];
+     bool secure;
++    bool tegra30_timer;
+     bool highmem;
+     bool highmem_compact;
+     bool highmem_ecam;
+@@ -159,7 +160,7 @@
+     struct arm_boot_info bootinfo;
+     MemMapEntry *memmap;
+     char *pciehb_nodename;
+-    const int *irqmap;
++    int irqmap[VIRT_LOWMEMMAP_LAST];
+     int fdt_size;
+     uint32_t clock_phandle;
+     uint32_t gic_phandle;
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -18,6 +18,7 @@
+     select PFLASH_CFI01
+     select PL011 # UART
+     select PL031 # RTC
++    select TEGRA30_TIME
+     select PL061 # GPIO
+     select GPIO_PWR
+     select PLATFORM_BUS
+--- a/hw/timer/Kconfig
++++ b/hw/timer/Kconfig
+@@ -7,6 +7,9 @@
+     select PTIMER
+ 
+ config A9_GTIMER
++    bool
++
++config TEGRA30_TIME
+     bool
+ 
+ config HPET
+--- a/hw/timer/meson.build
++++ b/hw/timer/meson.build
+@@ -32,6 +32,7 @@
+ system_ss.add(when: 'CONFIG_SSE_COUNTER', if_true: files('sse-counter.c'))
+ system_ss.add(when: 'CONFIG_SSE_TIMER', if_true: files('sse-timer.c'))
+ system_ss.add(when: 'CONFIG_STELLARIS_GPTM', if_true: files('stellaris-gptm.c'))
++system_ss.add(when: 'CONFIG_TEGRA30_TIME', if_true: files('tegra30_timer.c', 'tegra30_rtc.c'))
+ system_ss.add(when: 'CONFIG_STM32F2XX_TIMER', if_true: files('stm32f2xx_timer.c'))
+ system_ss.add(when: 'CONFIG_XILINX', if_true: files('xilinx_timer.c'))
+ specific_ss.add(when: 'CONFIG_IBEX', if_true: files('ibex_timer.c'))
+--- /dev/null
++++ b/include/hw/timer/tegra30_time.h
+@@ -0,0 +1,20 @@
++/* SPDX-License-Identifier: GPL-2.0-or-later */
++#ifndef HW_TIMER_TEGRA30_TIME_H
++#define HW_TIMER_TEGRA30_TIME_H
++
++#define TYPE_TEGRA30_TIMER "tegra30-timer"
++#define TYPE_TEGRA30_RTC "tegra30-rtc"
++
++#define TEGRA30_TIMER_BASE 0x60005000
++#define TEGRA30_TIMER_SIZE 0x400
++#define TEGRA30_RTC_BASE   0x7000e000
++#define TEGRA30_RTC_SIZE   0x100
++#define TEGRA30_RTC_SPI    2
++
++/* A valid Tegra30 CLK_M configuration, with the reset divide-by-13 value. */
++#define TEGRA30_TIMER_CLK_HZ 13000000
++#define TEGRA30_RTC_CLK_HZ 32768
++#define TEGRA30_TIMER_SPI_LIST 0, 1, 41, 42, 121, 122
++#define TEGRA30_TIMER_IRQS 6
++
++#endif
+--- /dev/null
++++ b/hw/timer/tegra30_timer.c
+@@ -0,0 +1,326 @@
++/*
++ * NVIDIA Tegra30 microsecond counter and programmable timers.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * Register and clock definitions: Linux timer-tegra.c, U-Boot tegra-timer.c,
++ * and the nvidia,tegra-timer binding. Tegra30 has ten event channels and
++ * six level IRQ outputs. Channels six through ten share the last output.
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/bitops.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++#include "qemu/timer.h"
++#include "hw/irq.h"
++#include "hw/sysbus.h"
++#include "hw/timer/tegra30_time.h"
++#include "migration/vmstate.h"
++
++OBJECT_DECLARE_SIMPLE_TYPE(Tegra30TimerState, TEGRA30_TIMER)
++
++#define TMR_PTV_ENABLE BIT(31)
++#define TMR_PTV_PERIODIC BIT(30)
++#define TMR_PCR_INTR BIT(30)
++#define TMR_COUNT_MASK MAKE_64BIT_MASK(0, 29)
++#define TIMERUS_CNTR 0x10
++#define TIMERUS_USEC_CFG 0x14
++#define TIMERUS_FLAGS 0x4c
++#define TIMERUS_CFG_RESET 0x000c
++
++static const hwaddr channel_offsets[] = {
++    0x00, 0x08, 0x50, 0x58, 0x60, 0x68, 0x70, 0x78, 0x80, 0x88,
++};
++
++#define TEGRA30_TIMER_CHANNELS ARRAY_SIZE(channel_offsets)
++
++typedef struct Tegra30TimerChannel {
++    Tegra30TimerState *parent;
++    QEMUTimer *timer;
++    uint32_t ptv;
++    uint64_t deadline_tick;
++    bool pending;
++} Tegra30TimerChannel;
++
++struct Tegra30TimerState {
++    SysBusDevice parent_obj;
++    MemoryRegion mmio;
++    qemu_irq irq[TEGRA30_TIMER_IRQS];
++    Tegra30TimerChannel channel[TEGRA30_TIMER_CHANNELS];
++    uint32_t usec_cfg;
++    uint64_t epoch_ticks;
++    int64_t epoch_ns;
++};
++
++static uint32_t tegra30_timer_numerator(const Tegra30TimerState *s)
++{
++    return TEGRA30_TIMER_CLK_HZ * (((s->usec_cfg >> 8) & 0xff) + 1U);
++}
++
++static uint32_t tegra30_timer_divisor(const Tegra30TimerState *s)
++{
++    return (s->usec_cfg & 0xff) + 1U;
++}
++
++static uint64_t tegra30_timer_ticks(const Tegra30TimerState *s, int64_t now)
++{
++    uint64_t elapsed = MAX(now, s->epoch_ns) - s->epoch_ns;
++
++    return s->epoch_ticks +
++           muldiv64(elapsed, tegra30_timer_numerator(s), NANOSECONDS_PER_SECOND) /
++           tegra30_timer_divisor(s);
++}
++
++static void tegra30_timer_update_irqs(Tegra30TimerState *s)
++{
++    bool level[TEGRA30_TIMER_IRQS] = { false };
++
++    for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++        level[MIN(i, TEGRA30_TIMER_IRQS - 1)] |= s->channel[i].pending;
++    }
++    for (unsigned i = 0; i < TEGRA30_TIMER_IRQS; i++) {
++        qemu_set_irq(s->irq[i], level[i]);
++    }
++}
++
++static void tegra30_timer_schedule(Tegra30TimerChannel *ch, int64_t now)
++{
++    Tegra30TimerState *s = ch->parent;
++    uint64_t cycles;
++    int64_t ns;
++
++    if (!(ch->ptv & TMR_PTV_ENABLE)) {
++        timer_del(ch->timer);
++        return;
++    }
++    if (ch->deadline_tick <= tegra30_timer_ticks(s, now)) {
++        timer_mod_ns(ch->timer, now);
++        return;
++    }
++    cycles = (ch->deadline_tick - s->epoch_ticks) * tegra30_timer_divisor(s);
++    ns = s->epoch_ns + muldiv64(cycles, NANOSECONDS_PER_SECOND,
++                               tegra30_timer_numerator(s));
++    if (tegra30_timer_ticks(s, ns) < ch->deadline_tick) {
++        ns++;
++    }
++    timer_mod_ns(ch->timer, ns);
++}
++
++static void tegra30_timer_expire(void *opaque)
++{
++    Tegra30TimerChannel *ch = opaque;
++    Tegra30TimerState *s = ch->parent;
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    uint64_t ticks = tegra30_timer_ticks(s, now);
++
++    if (ch->ptv & TMR_PTV_PERIODIC) {
++        uint64_t period = (ch->ptv & TMR_COUNT_MASK) + 1;
++
++        /* Keep the hardware phase when QEMU runs several ticks late. */
++        ch->deadline_tick += ((ticks - ch->deadline_tick) / period + 1) * period;
++    } else {
++        ch->ptv &= ~TMR_PTV_ENABLE;
++    }
++    ch->pending = true;
++    tegra30_timer_update_irqs(s);
++    tegra30_timer_schedule(ch, now);
++}
++
++static Tegra30TimerChannel *tegra30_timer_channel(Tegra30TimerState *s,
++                                                 hwaddr offset)
++{
++    for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++        if ((offset & ~(hwaddr)4) == channel_offsets[i]) {
++            return &s->channel[i];
++        }
++    }
++    return NULL;
++}
++
++static uint64_t tegra30_timer_read(void *opaque, hwaddr offset, unsigned size)
++{
++    Tegra30TimerState *s = opaque;
++    Tegra30TimerChannel *ch = tegra30_timer_channel(s, offset);
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    uint64_t ticks, remaining = 0;
++
++    if (ch) {
++        if (!(offset & 4)) {
++            return ch->ptv;
++        }
++        ticks = tegra30_timer_ticks(s, now);
++        if ((ch->ptv & TMR_PTV_ENABLE) && ch->deadline_tick > ticks) {
++            remaining = ch->deadline_tick - ticks - 1;
++        }
++        return remaining | (ch->pending ? TMR_PCR_INTR : 0);
++    }
++    switch (offset) {
++    case TIMERUS_CNTR:
++        return (uint32_t)tegra30_timer_ticks(s, now);
++    case TIMERUS_USEC_CFG:
++        return s->usec_cfg;
++    case TIMERUS_FLAGS:
++        /* Debug freeze/clock-stop requests are inactive in this model. */
++        return 0;
++    default:
++        qemu_log_mask(LOG_UNIMP, "tegra30-timer: read at 0x%" HWADDR_PRIx "\n",
++                      offset);
++        return 0;
++    }
++}
++
++static void tegra30_timer_write(void *opaque, hwaddr offset, uint64_t value,
++                                unsigned size)
++{
++    Tegra30TimerState *s = opaque;
++    Tegra30TimerChannel *ch = tegra30_timer_channel(s, offset);
++    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++
++    if (ch) {
++        if (offset & 4) {
++            if (value & TMR_PCR_INTR) {
++                ch->pending = false;
++                tegra30_timer_update_irqs(s);
++            }
++        } else {
++            ch->ptv = value & (TMR_PTV_ENABLE | TMR_PTV_PERIODIC | TMR_COUNT_MASK);
++            ch->deadline_tick = tegra30_timer_ticks(s, now) +
++                                (ch->ptv & TMR_COUNT_MASK) + 1;
++            tegra30_timer_schedule(ch, now);
++        }
++        return;
++    }
++    switch (offset) {
++    case TIMERUS_USEC_CFG:
++        if (s->usec_cfg != (value & 0xffff)) {
++            s->epoch_ticks = tegra30_timer_ticks(s, now);
++            s->epoch_ns = now;
++            s->usec_cfg = value & 0xffff;
++            for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++                tegra30_timer_schedule(&s->channel[i], now);
++            }
++        }
++        break;
++    case TIMERUS_FLAGS:
++        if (value) {
++            qemu_log_mask(LOG_UNIMP, "tegra30-timer: debug freeze request\n");
++        }
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "tegra30-timer: write at 0x%" HWADDR_PRIx "\n",
++                      offset);
++        break;
++    }
++}
++
++static const MemoryRegionOps tegra30_timer_ops = {
++    .read = tegra30_timer_read,
++    .write = tegra30_timer_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4,
++    .valid.max_access_size = 4,
++};
++
++static void tegra30_timer_reset(DeviceState *dev)
++{
++    Tegra30TimerState *s = TEGRA30_TIMER(dev);
++
++    s->usec_cfg = TIMERUS_CFG_RESET;
++    s->epoch_ticks = 0;
++    s->epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
++    for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++        Tegra30TimerChannel *ch = &s->channel[i];
++
++        timer_del(ch->timer);
++        ch->ptv = 0;
++        ch->deadline_tick = 0;
++        ch->pending = false;
++    }
++    tegra30_timer_update_irqs(s);
++}
++
++static const VMStateDescription vmstate_tegra30_timer_channel = {
++    .name = "tegra30-timer/channel",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (VMStateField[]) {
++        VMSTATE_TIMER_PTR(timer, Tegra30TimerChannel),
++        VMSTATE_UINT32(ptv, Tegra30TimerChannel),
++        VMSTATE_UINT64(deadline_tick, Tegra30TimerChannel),
++        VMSTATE_BOOL(pending, Tegra30TimerChannel),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static int tegra30_timer_post_load(void *opaque, int version_id)
++{
++    tegra30_timer_update_irqs(opaque);
++    return 0;
++}
++
++static const VMStateDescription vmstate_tegra30_timer = {
++    .name = TYPE_TEGRA30_TIMER,
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .post_load = tegra30_timer_post_load,
++    .fields = (VMStateField[]) {
++        VMSTATE_UINT32(usec_cfg, Tegra30TimerState),
++        VMSTATE_UINT64(epoch_ticks, Tegra30TimerState),
++        VMSTATE_INT64(epoch_ns, Tegra30TimerState),
++        VMSTATE_STRUCT_ARRAY(channel, Tegra30TimerState, TEGRA30_TIMER_CHANNELS,
++                             1, vmstate_tegra30_timer_channel, Tegra30TimerChannel),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static void tegra30_timer_init(Object *obj)
++{
++    Tegra30TimerState *s = TEGRA30_TIMER(obj);
++    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
++
++    memory_region_init_io(&s->mmio, obj, &tegra30_timer_ops, s,
++                          TYPE_TEGRA30_TIMER, TEGRA30_TIMER_SIZE);
++    sysbus_init_mmio(sbd, &s->mmio);
++    for (unsigned i = 0; i < TEGRA30_TIMER_IRQS; i++) {
++        sysbus_init_irq(sbd, &s->irq[i]);
++    }
++    for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++        Tegra30TimerChannel *ch = &s->channel[i];
++
++        ch->parent = s;
++        ch->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, tegra30_timer_expire, ch);
++    }
++}
++
++static void tegra30_timer_finalize(Object *obj)
++{
++    Tegra30TimerState *s = TEGRA30_TIMER(obj);
++
++    for (unsigned i = 0; i < TEGRA30_TIMER_CHANNELS; i++) {
++        timer_free(s->channel[i].timer);
++    }
++}
++
++static void tegra30_timer_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++
++    dc->reset = tegra30_timer_reset;
++    dc->vmsd = &vmstate_tegra30_timer;
++}
++
++static const TypeInfo tegra30_timer_type = {
++    .name = TYPE_TEGRA30_TIMER,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(Tegra30TimerState),
++    .instance_init = tegra30_timer_init,
++    .instance_finalize = tegra30_timer_finalize,
++    .class_init = tegra30_timer_class_init,
++};
++
++static void tegra30_timer_register(void)
++{
++    type_register_static(&tegra30_timer_type);
++}
++
++type_init(tegra30_timer_register)
+--- /dev/null
++++ b/hw/timer/tegra30_rtc.c
+@@ -0,0 +1,319 @@
++/*
++ * NVIDIA Tegra30 real-time clock and alarm countdowns.
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ *
++ * Register definitions: Linux rtc-tegra.c and Tegra RTC register definitions
++ * used by NetBSD. The RTC is independent of the microsecond timer block.
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/bitops.h"
++#include "qemu/cutils.h"
++#include "qemu/log.h"
++#include "qemu/module.h"
++#include "qemu/timer.h"
++#include "hw/irq.h"
++#include "hw/sysbus.h"
++#include "hw/timer/tegra30_time.h"
++#include "migration/vmstate.h"
++#include "sysemu/rtc.h"
++
++OBJECT_DECLARE_SIMPLE_TYPE(Tegra30RtcState, TEGRA30_RTC)
++
++#define RTC_BUSY               0x04
++#define RTC_SECONDS            0x08
++#define RTC_SHADOW_SECONDS     0x0c
++#define RTC_MILLISECONDS       0x10
++#define RTC_SECONDS_ALARM0     0x14
++#define RTC_SECONDS_ALARM1     0x18
++#define RTC_MILLISECONDS_ALARM 0x1c
++#define RTC_SECONDS_COUNTDOWN  0x20
++#define RTC_MSEC_COUNTDOWN     0x24
++#define RTC_INTR_MASK          0x28
++#define RTC_INTR_STATUS        0x2c
++#define RTC_COUNTDOWN_ENABLE   BIT(31)
++#define RTC_COUNTDOWN_PERIODIC BIT(30)
++#define RTC_COUNTDOWN_VALUE    MAKE_64BIT_MASK(0, 30)
++#define RTC_IRQ_MASK           MAKE_64BIT_MASK(0, 5)
++#define RTC_MSEC_PER_SEC       1000
++
++/* Interrupt status/mask bits in ascending order. */
++enum {
++    RTC_ALARM_SECONDS0,
++    RTC_ALARM_SECONDS1,
++    RTC_ALARM_MSEC,
++    RTC_COUNTDOWN_SECONDS,
++    RTC_COUNTDOWN_MSEC,
++    RTC_ALARMS,
++};
++
++typedef struct Tegra30RtcAlarm {
++    Tegra30RtcState *parent;
++    QEMUTimer *timer;
++    unsigned index;
++    uint32_t value;
++    int64_t deadline_ms;
++} Tegra30RtcAlarm;
++
++struct Tegra30RtcState {
++    SysBusDevice parent_obj;
++    MemoryRegion mmio;
++    qemu_irq irq;
++    int64_t offset_ms;
++    uint32_t shadow_seconds;
++    uint32_t mask;
++    uint32_t status;
++    Tegra30RtcAlarm alarm[RTC_ALARMS];
++};
++
++static int64_t tegra30_rtc_ms(const Tegra30RtcState *s)
++{
++    return s->offset_ms + qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
++}
++
++static void tegra30_rtc_update_irq(const Tegra30RtcState *s)
++{
++    qemu_set_irq(s->irq, (s->status & s->mask) != 0);
++}
++
++static int64_t tegra30_rtc_alarm_interval(const Tegra30RtcAlarm *alarm)
++{
++    int64_t scale = alarm->index == RTC_COUNTDOWN_SECONDS ? RTC_MSEC_PER_SEC : 1;
++
++    return MAX(alarm->value & RTC_COUNTDOWN_VALUE, 1) * scale;
++}
++
++static void tegra30_rtc_schedule_absolute(Tegra30RtcAlarm *alarm)
++{
++    Tegra30RtcState *s = alarm->parent;
++    int64_t now = tegra30_rtc_ms(s);
++    uint32_t seconds = now / RTC_MSEC_PER_SEC;
++    uint32_t ms = now % RTC_MSEC_PER_SEC;
++    uint32_t delta_seconds;
++    uint64_t delta_ms;
++
++    if (!alarm->value) {
++        timer_del(alarm->timer);
++        return;
++    }
++    if (alarm->index == RTC_ALARM_MSEC) {
++        delta_ms = (uint32_t)(alarm->value - (uint32_t)now);
++    } else {
++        delta_seconds = alarm->value - seconds - (ms != 0);
++        delta_ms = delta_seconds * (uint64_t)RTC_MSEC_PER_SEC +
++                   ((RTC_MSEC_PER_SEC - ms) % RTC_MSEC_PER_SEC);
++    }
++    timer_mod(alarm->timer, qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + delta_ms);
++}
++
++static void tegra30_rtc_write_alarm(Tegra30RtcAlarm *alarm, uint32_t value)
++{
++    alarm->value = value;
++    if (alarm->index < RTC_COUNTDOWN_SECONDS) {
++        tegra30_rtc_schedule_absolute(alarm);
++    } else if (value & RTC_COUNTDOWN_ENABLE) {
++        alarm->deadline_ms = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) +
++                             tegra30_rtc_alarm_interval(alarm);
++        timer_mod(alarm->timer, alarm->deadline_ms);
++    } else {
++        timer_del(alarm->timer);
++    }
++}
++
++static void tegra30_rtc_alarm_expire(void *opaque)
++{
++    Tegra30RtcAlarm *alarm = opaque;
++    Tegra30RtcState *s = alarm->parent;
++
++    if (alarm->index >= RTC_COUNTDOWN_SECONDS) {
++        if (alarm->value & RTC_COUNTDOWN_PERIODIC) {
++            int64_t interval = tegra30_rtc_alarm_interval(alarm);
++            int64_t now = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
++
++            alarm->deadline_ms += ((now - alarm->deadline_ms) / interval + 1) * interval;
++            timer_mod(alarm->timer, alarm->deadline_ms);
++        } else {
++            alarm->value &= ~RTC_COUNTDOWN_ENABLE;
++        }
++    }
++    s->status |= BIT(alarm->index);
++    tegra30_rtc_update_irq(s);
++}
++
++static uint64_t tegra30_rtc_read(void *opaque, hwaddr offset, unsigned size)
++{
++    Tegra30RtcState *s = opaque;
++    int64_t ms;
++
++    switch (offset) {
++    case RTC_BUSY:
++        /* Register transfers across the clock domain are atomic here. */
++        return 0;
++    case RTC_SECONDS:
++        return (uint32_t)(tegra30_rtc_ms(s) / RTC_MSEC_PER_SEC);
++    case RTC_SHADOW_SECONDS:
++        return s->shadow_seconds;
++    case RTC_MILLISECONDS:
++        ms = tegra30_rtc_ms(s);
++        s->shadow_seconds = ms / RTC_MSEC_PER_SEC;
++        return ms % RTC_MSEC_PER_SEC;
++    case RTC_SECONDS_ALARM0 ... RTC_MSEC_COUNTDOWN:
++        return s->alarm[(offset - RTC_SECONDS_ALARM0) / 4].value;
++    case RTC_INTR_MASK:
++        return s->mask;
++    case RTC_INTR_STATUS:
++        return s->status;
++    default:
++        qemu_log_mask(LOG_UNIMP, "tegra30-rtc: read at 0x%" HWADDR_PRIx "\n", offset);
++        return 0;
++    }
++}
++
++static void tegra30_rtc_write(void *opaque, hwaddr offset, uint64_t value,
++                              unsigned size)
++{
++    Tegra30RtcState *s = opaque;
++
++    switch (offset) {
++    case RTC_SECONDS:
++        s->offset_ms += (uint32_t)value * (int64_t)RTC_MSEC_PER_SEC -
++                        (tegra30_rtc_ms(s) / RTC_MSEC_PER_SEC) * RTC_MSEC_PER_SEC;
++        for (unsigned i = RTC_ALARM_SECONDS0; i <= RTC_ALARM_MSEC; i++) {
++            tegra30_rtc_schedule_absolute(&s->alarm[i]);
++        }
++        break;
++    case RTC_SECONDS_ALARM0 ... RTC_MSEC_COUNTDOWN:
++        tegra30_rtc_write_alarm(&s->alarm[(offset - RTC_SECONDS_ALARM0) / 4], value);
++        break;
++    case RTC_INTR_MASK:
++        s->mask = value & RTC_IRQ_MASK;
++        tegra30_rtc_update_irq(s);
++        break;
++    case RTC_INTR_STATUS:
++        s->status &= ~value;
++        tegra30_rtc_update_irq(s);
++        break;
++    default:
++        qemu_log_mask(LOG_UNIMP, "tegra30-rtc: write at 0x%" HWADDR_PRIx "\n", offset);
++        break;
++    }
++}
++
++static const MemoryRegionOps tegra30_rtc_ops = {
++    .read = tegra30_rtc_read,
++    .write = tegra30_rtc_write,
++    .endianness = DEVICE_LITTLE_ENDIAN,
++    .valid.min_access_size = 4,
++    .valid.max_access_size = 4,
++};
++
++static void tegra30_rtc_realize(DeviceState *dev, Error **errp)
++{
++    Tegra30RtcState *s = TEGRA30_RTC(dev);
++    struct tm tm;
++
++    qemu_get_timedate(&tm, 0);
++    s->offset_ms = mktimegm(&tm) * (int64_t)RTC_MSEC_PER_SEC -
++                   qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL);
++}
++
++static void tegra30_rtc_reset(DeviceState *dev)
++{
++    Tegra30RtcState *s = TEGRA30_RTC(dev);
++
++    s->shadow_seconds = tegra30_rtc_ms(s) / RTC_MSEC_PER_SEC;
++    s->mask = 0;
++    s->status = 0;
++    for (unsigned i = 0; i < RTC_ALARMS; i++) {
++        timer_del(s->alarm[i].timer);
++        s->alarm[i].value = 0;
++        s->alarm[i].deadline_ms = 0;
++    }
++    tegra30_rtc_update_irq(s);
++}
++
++static const VMStateDescription vmstate_tegra30_rtc_alarm = {
++    .name = "tegra30-rtc/alarm",
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .fields = (VMStateField[]) {
++        VMSTATE_TIMER_PTR(timer, Tegra30RtcAlarm),
++        VMSTATE_UINT32(value, Tegra30RtcAlarm),
++        VMSTATE_INT64(deadline_ms, Tegra30RtcAlarm),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static int tegra30_rtc_post_load(void *opaque, int version_id)
++{
++    tegra30_rtc_update_irq(opaque);
++    return 0;
++}
++
++static const VMStateDescription vmstate_tegra30_rtc = {
++    .name = TYPE_TEGRA30_RTC,
++    .version_id = 1,
++    .minimum_version_id = 1,
++    .post_load = tegra30_rtc_post_load,
++    .fields = (VMStateField[]) {
++        VMSTATE_INT64(offset_ms, Tegra30RtcState),
++        VMSTATE_UINT32(shadow_seconds, Tegra30RtcState),
++        VMSTATE_UINT32(mask, Tegra30RtcState),
++        VMSTATE_UINT32(status, Tegra30RtcState),
++        VMSTATE_STRUCT_ARRAY(alarm, Tegra30RtcState, RTC_ALARMS, 1,
++                             vmstate_tegra30_rtc_alarm, Tegra30RtcAlarm),
++        VMSTATE_END_OF_LIST()
++    },
++};
++
++static void tegra30_rtc_init(Object *obj)
++{
++    Tegra30RtcState *s = TEGRA30_RTC(obj);
++    SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
++
++    memory_region_init_io(&s->mmio, obj, &tegra30_rtc_ops, s,
++                          TYPE_TEGRA30_RTC, TEGRA30_RTC_SIZE);
++    sysbus_init_mmio(sbd, &s->mmio);
++    sysbus_init_irq(sbd, &s->irq);
++    for (unsigned i = 0; i < RTC_ALARMS; i++) {
++        Tegra30RtcAlarm *alarm = &s->alarm[i];
++
++        alarm->parent = s;
++        alarm->index = i;
++        alarm->timer = timer_new_ms(QEMU_CLOCK_VIRTUAL, tegra30_rtc_alarm_expire, alarm);
++    }
++}
++
++static void tegra30_rtc_finalize(Object *obj)
++{
++    Tegra30RtcState *s = TEGRA30_RTC(obj);
++
++    for (unsigned i = 0; i < RTC_ALARMS; i++) {
++        timer_free(s->alarm[i].timer);
++    }
++}
++
++static void tegra30_rtc_class_init(ObjectClass *klass, void *data)
++{
++    DeviceClass *dc = DEVICE_CLASS(klass);
++
++    dc->realize = tegra30_rtc_realize;
++    dc->reset = tegra30_rtc_reset;
++    dc->vmsd = &vmstate_tegra30_rtc;
++}
++
++static const TypeInfo tegra30_rtc_type = {
++    .name = TYPE_TEGRA30_RTC,
++    .parent = TYPE_SYS_BUS_DEVICE,
++    .instance_size = sizeof(Tegra30RtcState),
++    .instance_init = tegra30_rtc_init,
++    .instance_finalize = tegra30_rtc_finalize,
++    .class_init = tegra30_rtc_class_init,
++};
++
++static void tegra30_rtc_register(void)
++{
++    type_register_static(&tegra30_rtc_type);
++}
++
++type_init(tegra30_rtc_register)

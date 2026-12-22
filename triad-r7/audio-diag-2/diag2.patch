@@ -1,0 +1,114 @@
+--- a/audio-speaker/codec.c
++++ b/audio-speaker/codec.c
+@@ -400,7 +400,7 @@
+     static WCHAR key[]=L"MochaAud\\Diag";
+     static const PCWSTR names[]={L"LastOther",L"LastRun",L"Monitor"};
+     if (kind>2) return;
+-    MochaDiag.magic=0x3147444d; /* "MDG1" */
++    MochaDiag.magic=0x3247444d; /* "MDG2" */
+     MochaDiag.seq++;
+     MochaDiag.next=next;
+     MochaDiag.status=(ULONG)status;
+--- a/audio-speaker/mocha_speaker.h
++++ b/audio-speaker/mocha_speaker.h
+@@ -62,6 +62,9 @@
+     ULONG progressBytes, progress100ns;
+     ULONG quiet, snaps;
+     ULONG snap[MOCHA_DIAG_SNAPS];
++    /* First MochaBusEnter since MochaDiagBegin. busPath: 1 no event, 2 wait failed,
++     * 3 controller busy, 4 config load timeout, 5 FIFO flush timeout, 6 entered. */
++    ULONG busPath, busWait, bus[20];
+ } MOCHA_DIAG;
+ extern MOCHA_DIAG MochaDiag;
+ VOID MochaDiagBegin(VOID);
+--- a/audio-speaker/tegra.c
++++ b/audio-speaker/tegra.c
+@@ -127,9 +127,17 @@
+ #define RESTART (1u << 16)
+ #define I2C_READ (1u << 19)
+ 
+-static NTSTATUS BusSetup(MOCHA_BOARD *b)
++static NTSTATUS BusSetup(MOCHA_BOARD *b, BOOLEAN record)
+ {
+     ULONG i;
++    if (record) {
++        MochaDiag.bus[0] = Reg(b, Car, 0x10);
++        MochaDiag.bus[1] = Reg(b, Car, 0x04);
++        MochaDiag.bus[2] = Reg(b, PinBus, 0);
++        MochaDiag.bus[3] = Reg(b, PinBus, 4);
++        MochaDiag.bus[4] = Reg(b, GpioC, 0);
++        MochaDiag.bus[5] = Reg(b, Car, 0x124);
++    }
+     Bits(b, PinBus, 0, 0x7f, 0x20);
+     Bits(b, PinBus, 4, 0x7f, 0x20);
+     Put(b, GpioC, 0, 0x3000);
+@@ -137,7 +145,22 @@
+     KeStallExecutionProcessor(2);
+     Put(b, Car, 0x304, 1u << 12);
+     KeStallExecutionProcessor(2);
+-    if (Reg(b, Bus, 0x1c) & (1u << 8)) return STATUS_DEVICE_BUSY;
++    if (record) {
++        static const UCHAR regs[] = {0x00, 0x1c, 0x68, 0x64, 0x6c, 0x8c, 0x5c, 0x60, 0x20};
++        for (i = 0; i < sizeof(regs); i++) MochaDiag.bus[6 + i] = Reg(b, Bus, regs[i]);
++        MochaDiag.bus[18] = Reg(b, Car, 0x10);
++        MochaDiag.bus[19] = Reg(b, Car, 0x04);
++    }
++    if (Reg(b, Bus, 0x1c) & (1u << 8)) {
++        if (record) {
++            /* Read only: does the busy bit clear by itself? */
++            MochaDiag.busPath = 3;
++            DelayMs(1);   MochaDiag.bus[15] = Reg(b, Bus, 0x1c);
++            DelayMs(10);  MochaDiag.bus[16] = Reg(b, Bus, 0x1c);
++            DelayMs(100); MochaDiag.bus[17] = Reg(b, Bus, 0x1c);
++        }
++        return STATUS_DEVICE_BUSY;
++    }
+     /* PLLP is 408 MHz on T124. Divide by 5, then 26*8 for ~392 kHz. */
+     Bits(b, Car, 0x124, 0xe000ffff, 4);
+     Put(b, Bus, 0x64, 0);
+@@ -146,10 +169,11 @@
+     Bits(b, Bus, 0x20, 4, 4);
+     Put(b, Bus, 0x8c, 1);
+     for (i = 0; i < 1000 && (Reg(b, Bus, 0x8c) & 1); i++) KeStallExecutionProcessor(2);
+-    if (i == 1000) return STATUS_IO_TIMEOUT;
++    if (i == 1000) { if (record) MochaDiag.busPath = 4; return STATUS_IO_TIMEOUT; }
+     Bits(b, Bus, 0x5c, 3, 3);
+     for (i = 0; i < 1000 && (Reg(b, Bus, 0x5c) & 3); i++) KeStallExecutionProcessor(2);
+-    if (i == 1000) return STATUS_IO_TIMEOUT;
++    if (i == 1000) { if (record) MochaDiag.busPath = 5; return STATUS_IO_TIMEOUT; }
++    if (record) MochaDiag.busPath = 6;
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -157,17 +181,19 @@
+ {
+     LARGE_INTEGER timeout;
+     NTSTATUS status;
++    BOOLEAN record = (BOOLEAN)(!MochaDiag.busPath && !MochaDiag.quiet);
+     /* Callers hold controls at PASSIVE_LEVEL, so this runs once at a time. */
+     if (!b->busLock) {
+         UNICODE_STRING name;
+         RtlInitUnicodeString(&name, L"\\BaseNamedObjects\\MochaI2C1BusV1");
+         b->busLock = IoCreateSynchronizationEvent(&name, &b->busHandle);
+-        if (!b->busLock) return STATUS_DEVICE_NOT_READY;
++        if (!b->busLock) { if (record) MochaDiag.busPath = 1; return STATUS_DEVICE_NOT_READY; }
+     }
+     timeout.QuadPart = -20000000;
+     status = KeWaitForSingleObject(b->busLock, Executive, KernelMode, FALSE, &timeout);
+-    if (status != STATUS_SUCCESS) return STATUS_DEVICE_BUSY;
+-    status = BusSetup(b);
++    if (record) MochaDiag.busWait = (ULONG)status;
++    if (status != STATUS_SUCCESS) { if (record) MochaDiag.busPath = 2; return STATUS_DEVICE_BUSY; }
++    status = BusSetup(b, record);
+     if (!NT_SUCCESS(status)) MochaBusLeave(b);
+     return status;
+ }
+@@ -219,7 +245,7 @@
+         /* Abandon a partially transmitted message while the shared lock is held. */
+         Put(b, Car, 0x300, 1u << 12);
+         KeStallExecutionProcessor(2);
+-        (void)BusSetup(b);
++        (void)BusSetup(b, FALSE);
+     }
+     return status;
+ }

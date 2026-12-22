@@ -4,7 +4,13 @@
 
 #include <efi.h>
 
-efi_status_t winprobe_install_acpi(u64 *page);
-efi_status_t winprobe_remove_acpi(u64 page);
+struct winprobe_acpi {
+	u64 tables;
+	u64 parking;
+};
+
+efi_status_t winprobe_install_acpi(struct winprobe_acpi *acpi,
+				  struct efi_event **timer_event, bool usb_ready);
+efi_status_t winprobe_remove_acpi(const struct winprobe_acpi *acpi);
 
 #endif

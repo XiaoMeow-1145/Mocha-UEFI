@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=小米平板1 Windows 启动器
+Comment=选一版实验固件，临时启动平板里的 Windows（fastboot boot，不刷写）
+Exec=python3 -B "<workspace>/mocha-uefi/launcher/mocha_boot.py"
+Terminal=false
+Categories=Utility;

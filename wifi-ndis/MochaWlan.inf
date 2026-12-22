@@ -1,0 +1,56 @@
+[Version]
+Signature="$Windows NT$"
+Class=Net
+ClassGuid={4d36e972-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=03/01/2017,0.2.0.5
+CatalogFile=MochaWlan.cat
+PnpLockdown=1
+
+[Manufacturer]
+%Provider%=Mocha,NTarm.10.0
+
+[Mocha.NTarm.10.0]
+%Adapter%=Sta,SD\VID_02D0&PID_4354&FN_1
+
+[Sta.NT]
+Characteristics=0x84
+*IfType=71
+*MediaType=16
+*PhysicalMediaType=9
+BusType=15
+CopyFiles=DriverFiles
+AddReg=Bindings
+
+[Bindings]
+HKR,Ndi,Service,0,"MochaWlan"
+HKR,Ndi\Interfaces,UpperRange,0,"ndis5"
+HKR,Ndi\Interfaces,LowerRange,0,"wlan"
+
+[Sta.NT.Services]
+AddService=MochaWlan,0x2,Service
+
+[Service]
+DisplayName=%Adapter%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\MochaWlan.sys
+LoadOrderGroup=NDIS
+
+[DestinationDirs]
+DriverFiles=12
+
+[DriverFiles]
+MochaWlan.sys
+
+[SourceDisksNames]
+1=%Disk%,,,
+
+[SourceDisksFiles]
+MochaWlan.sys=1
+
+[Strings]
+Provider="Mocha project"
+Adapter="Mocha BCM4354 SDIO wireless station"
+Disk="Mocha Native Wi-Fi driver"

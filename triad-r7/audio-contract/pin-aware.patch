@@ -1,0 +1,11 @@
+--- a/audio-windows/filters.cpp
++++ b/audio-windows/filters.cpp
+@@ -84,7 +84,7 @@
+ static NTSTATUS JackProperty(PPCPROPERTY_REQUEST request) {
+-    if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) return BasicSupport(request);
+     if (!request->Instance || request->InstanceSize < sizeof(ULONG) ||
+         *static_cast<PULONG>(request->Instance) != SpeakerPin) return STATUS_INVALID_DEVICE_REQUEST;
++    if (request->Verb & KSPROPERTY_TYPE_BASICSUPPORT) return BasicSupport(request);
+     bool first = request->PropertyItem->Id == KSPROPERTY_JACK_DESCRIPTION;
+     ULONG needed = sizeof(KSMULTIPLE_ITEM) + (first ? sizeof(KSJACK_DESCRIPTION) : sizeof(KSJACK_DESCRIPTION2));
+     ULONG capacity = request->ValueSize;

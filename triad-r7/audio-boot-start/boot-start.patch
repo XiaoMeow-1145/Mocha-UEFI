@@ -1,0 +1,38 @@
+--- a/audio-speaker/board.c
++++ b/audio-speaker/board.c
+@@ -440,7 +440,6 @@
+ }
+ NTSTATUS MochaBoardOpen(PDEVICE_OBJECT fdo, PCM_RESOURCE_LIST raw, PCM_RESOURCE_LIST translated, PVOID *out)
+ {
+-    UNICODE_STRING lockName;
+     DEVICE_DESCRIPTION desc={0};
+     IO_CONNECT_INTERRUPT_PARAMETERS connection={0};
+     OBJECT_ATTRIBUTES attrs;
+@@ -458,9 +457,8 @@
+     KeInitializeDpc(&b->periodDpc,PeriodDpc,b);
+     status=MapResources(b,raw,translated);
+     if (!NT_SUCCESS(status)) goto fail;
+-    RtlInitUnicodeString(&lockName,L"\\BaseNamedObjects\\MochaI2C1BusV1");
+-    b->busLock=IoCreateSynchronizationEvent(&lockName,&b->busHandle);
+-    if (!b->busLock) { status=STATUS_INSUFFICIENT_RESOURCES; goto fail; }
++    /* The shared I2C1 lock lives in \\BaseNamedObjects, which does not exist
++     * while boot-time PnP starts this device. MochaBusEnter creates it. */
+     pdo=IoGetDeviceAttachmentBaseRef(fdo);
+     if (!pdo) { status=STATUS_NO_SUCH_DEVICE; goto fail; }
+     desc.Version=DEVICE_DESCRIPTION_VERSION2; desc.Master=TRUE; desc.Dma32BitAddresses=TRUE;
+--- a/audio-speaker/tegra.c
++++ b/audio-speaker/tegra.c
+@@ -156,6 +156,13 @@
+ {
+     LARGE_INTEGER timeout;
+     NTSTATUS status;
++    /* Callers hold controls at PASSIVE_LEVEL, so this runs once at a time. */
++    if (!b->busLock) {
++        UNICODE_STRING name;
++        RtlInitUnicodeString(&name, L"\\BaseNamedObjects\\MochaI2C1BusV1");
++        b->busLock = IoCreateSynchronizationEvent(&name, &b->busHandle);
++        if (!b->busLock) return STATUS_DEVICE_NOT_READY;
++    }
+     timeout.QuadPart = -20000000;
+     status = KeWaitForSingleObject(b->busLock, Executive, KernelMode, FALSE, &timeout);
+     if (status != STATUS_SUCCESS) return STATUS_DEVICE_BUSY;
