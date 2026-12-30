@@ -2,11 +2,13 @@
 //   test.exe pictures FOLDER [TOOL]       every page of the window as a PNG, light and dark; TOOL: a folder of tests/mini.py --make
 //   test.exe make TOOL                    makes system packages in TOOL out of made-up images, and refuses those that do not fit
 //   test.exe card PACKAGE DISK            everything about writing, on the virtual disk with this number (tests/windows.ps1 makes it)
+//   test.exe many PACKAGE DISK            20,000 small files of its own making, as a real system has: does the window always have something to show?
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
@@ -32,6 +34,7 @@ namespace Mocha
             if (a.Length >= 2 && a[0] == "pictures") { Pictures(a[1]); if (a.Length > 2) MakePictures(a[1], a[2]); }
             else if (a.Length == 2 && a[0] == "make") MakeTests(a[1]);
             else if (a.Length == 3 && a[0] == "card") Card(a[1], int.Parse(a[2]));
+            else if (a.Length == 3 && a[0] == "many") Many(a[1], int.Parse(a[2]));
             else return 2;
             Console.WriteLine(bad == 0 ? "all ok" : bad + " failed");
             return bad == 0 ? 0 : 1;
@@ -138,8 +141,29 @@ namespace Mocha
                 q.Close();
                 w.Progress(true);
                 w.Step(0, 1);
+                w.Step(3, -1);
+                Pump(.1);
+                var bar = All<ProgressBar>(w).First();
+                Expect(bar.IsIndeterminate, "a step without a per cent has a bar that moves");
+                Picture(w, at + "5-progress-moving.png");
                 w.Step(4, .37);
+                Func<string, bool> says = delegate(string text) { return All<TextBlock>(w).Any(delegate(TextBlock t) { return t.Text.Contains(text); }); };
+                Flash.AllFiles = 58653; Flash.Files = 21701; Flash.Written = 2900000000; Flash.Taken = 0;
+                Pump(1.2);
+                Flash.Files = 21950; Flash.Written = 2918000000;
+                Pump(3.2);
+                Expect(!bar.IsIndeterminate && says("21,950 / 58,653 个文件") && says("已写进卡 2.9 GB") && says("每秒 ") && says("用了 "), "files, bytes, speed and time are shown");
                 Picture(w, at + "5-progress.png");
+                Expect(!says("没有动静"), "nothing is said while it moves");
+                w.QuietAfter = 2;
+                Pump(4.2);
+                Expect(says("没有动静"), "when nothing moves, the window says so");
+                Picture(w, at + "5-progress-still.png");
+                Flash.Files = 22000;
+                Pump(1.2);
+                Expect(!says("没有动静"), "and takes it back when it moves again");
+                w.QuietAfter = 120;
+                Flash.Files = Flash.AllFiles = 0; Flash.Written = Flash.Taken = -1;
                 w.Finished(null, new Flash.Result { Files = 56234, Seconds = 1130 }, found[0]);
                 Picture(w, at + "6-done.png");
                 w.Finished("从卡上读回来的文件有 3 个和系统包不一样，这张卡可能是坏的，请换一张卡", null, found[0]);
@@ -274,6 +298,80 @@ namespace Mocha
             }
         }
 
+        [DllImport("wimgapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern IntPtr WIMCaptureImage(IntPtr wim, string path, uint flags);
+
+        /// <summary>A package of 20,000 made-up files, most of them small: the per cent of Windows, the count of the files and the bytes of the disk, side by side.</summary>
+        static void Many(string package, int number)
+        {
+            const int Count = 20000;
+            string at = Path.Combine(Path.GetTempPath(), "mocha-flash-many-" + Guid.NewGuid().ToString("N")), tree = Path.Combine(at, "tree"), system = Path.Combine(at, "系统");
+            Directory.CreateDirectory(system);
+            try
+            {
+                var chance = new Random(1);
+                var rows = new List<string>();
+                using (var sha = SHA1.Create())
+                    for (int i = 0; i < Count; i++)
+                    {
+                        string folder = "/Windows/f" + i / 100, name = folder + "/" + i + ".bin";
+                        if (i % 100 == 0) Directory.CreateDirectory(tree + folder.Replace('/', '\\'));
+                        var d = new byte[i % 1000 == 999 ? 4000000 : 200 + chance.Next(20000)];
+                        for (int k = 0; k < d.Length; k += 64) BitConverter.GetBytes(i * 1000003L + k).CopyTo(d, Math.Min(k, d.Length - 8));
+                        File.WriteAllBytes(tree + name.Replace('/', '\\'), d);
+                        rows.Add(BitConverter.ToString(sha.ComputeHash(d)).Replace("-", "").ToLowerInvariant() + "\t" + d.Length + "\t" + name);
+                    }
+                string wimFile = Path.Combine(system, "windows.wim"), list = Path.Combine(system, "files.tsv");
+                uint result;
+                IntPtr wim = Native.WIMCreateFile(wimFile, 0x40000000, 2, 0, 1, out result), image = IntPtr.Zero;
+                if (wim != IntPtr.Zero && Native.WIMSetTemporaryPath(wim, at)) image = WIMCaptureImage(wim, tree, 0);
+                Expect(image != IntPtr.Zero, "an image of " + Count + " files");
+                if (image != IntPtr.Zero) Native.WIMCloseHandle(image);
+                if (wim != IntPtr.Zero) Native.WIMCloseHandle(wim);
+                Directory.Delete(tree, true);
+                File.WriteAllText(list, string.Join("\n", rows.ToArray()) + "\n", new UTF8Encoding(false));
+                var p = Flash.Package(package);
+                var esp = Flash.Sub(p, "esp");
+                string packed = Path.GetFileName((string)esp["file"]);
+                File.Copy(Path.Combine(package, "系统", packed), Path.Combine(system, packed));
+                var files = new Dictionary<string, object>();
+                foreach (string f in Directory.GetFiles(system))
+                    using (var h = SHA256.Create())
+                    using (var s = File.OpenRead(f)) files["系统/" + Path.GetFileName(f)] = new Dictionary<string, object> { { "bytes", new FileInfo(f).Length }, { "sha256", BitConverter.ToString(h.ComputeHash(s)).Replace("-", "").ToLowerInvariant() } };
+                long entries = Count + Count / 100 + 2;                                 // the folders, Windows and the root
+                p["format"] = 2;
+                p["files"] = files;
+                p["windows"] = new Dictionary<string, object> { { "file", "系统/windows.wim" }, { "hashes", "系统/files.tsv" }, { "index", 1 }, { "entries", entries } };
+                File.WriteAllText(Path.Combine(system, "package.json"), new JavaScriptSerializer { MaxJsonLength = int.MaxValue }.Serialize(p));
+
+                var watch = new Stopwatch();
+                var shown = new HashSet<int>();
+                double least = 1, most = 0, before = 0, longest = 0, lastChange = 0;
+                bool back = false;
+                int tenth = -1, last = -1;
+                string said = Try(at, Now(number), 16, false, delegate(int s, double part)
+                {
+                    if (s != last) { Console.WriteLine("      step " + s + " at " + watch.Elapsed.TotalSeconds.ToString("F1") + " s"); watch.Start(); }
+                    if (s == 4 && part >= 0)
+                    {
+                        least = Math.Min(least, part); most = Math.Max(most, part);
+                        back |= part < before;
+                        before = part;
+                        if (shown.Add((int)(part * 100))) { if (last == 4) longest = Math.Max(longest, watch.Elapsed.TotalSeconds - lastChange); lastChange = watch.Elapsed.TotalSeconds; }
+                        if ((int)(part * 10) > tenth)
+                        {
+                            tenth = (int)(part * 10);
+                            Console.WriteLine("      " + watch.Elapsed.TotalSeconds.ToString("F1") + " s: files " + Flash.Files + ", written " + Flash.Written / 1000000 + " MB");
+                        }
+                    }
+                    last = s;
+                });
+                Expect(said == "written " + Count, "20,000 files: " + said);
+                Expect(!back && least < .02 && most >= .95 && shown.Count >= 90, "the per cent goes from " + least.ToString("P1") + " to " + most.ToString("P1") + " in " + shown.Count + " steps; longest without a change " + longest.ToString("F1") + " s");
+            }
+            finally { Directory.Delete(at, true); }
+        }
+
         static void Card(string package, int number)
         {
             var volumes = Flash.Volumes();
@@ -287,9 +385,12 @@ namespace Mocha
             var d = Now(number);
             Expect(d.WhyNot == null, "the virtual disk can be used " + d.WhyNot);
             int last = -1;
+            long files = 0;
             var steps = new List<int>();
-            string said = Try(package, d, 16, true, delegate(int s, double p) { if (s != last) steps.Add(s); last = s; });
+            string said = Try(package, d, 16, true, delegate(int s, double p) { if (s != last) steps.Add(s); last = s; if (s == 4) files = Math.Max(files, Flash.Files); });
             Expect(said.StartsWith("written"), "written with D: " + said);
+            Expect(files > 0, "Windows has reported the files one by one: " + files + ", in the package " + Flash.Sub(Flash.Package(package), "windows")["entries"]);
+            Expect(Flash.Written >= Flash.EspSize, "the disk has said what it has written: " + Flash.Written);
             Expect(steps.SequenceEqual(Enumerable.Range(0, 9)), "all steps in their order");
             Thread.Sleep(3000);
             d = Now(number);

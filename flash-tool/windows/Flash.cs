@@ -137,6 +137,34 @@ namespace Mocha
         public static volatile bool Stopped;
         public static Action<string> Log = delegate { };
 
+        // Signs of life for the window and the log. Several steps have no per cent, and that of Windows for unpacking can stand still for a long time.
+        public static long Files, AllFiles;                                             // of the step that goes on; AllFiles 0: it does not count files
+        public static long Written = -1, Taken = -1;                                    // bytes that the disk itself has written and read since the start; -1: it does not say
+
+        /// <summary>Asks the disk once a second how much it has really written.</summary>
+        static Timer Watch(int number)
+        {
+            long written = -1, taken = 0;
+            int busy = 0;
+            Written = Taken = -1;
+            return new Timer(delegate
+            {
+                if (Interlocked.Exchange(ref busy, 1) != 0) return;                     // the last question has not been answered yet
+                try
+                {
+                    using (var h = Open(@"\\.\PhysicalDrive" + number, 0))
+                    {
+                        byte[] d = h.IsInvalid ? null : Ask(h, 0x70020, null, 88);        // IOCTL_DISK_PERFORMANCE
+                        if (d == null || d.Length < 16) return;
+                        if (written < 0) { taken = BitConverter.ToInt64(d, 0); written = BitConverter.ToInt64(d, 8); }
+                        Taken = BitConverter.ToInt64(d, 0) - taken;
+                        Written = BitConverter.ToInt64(d, 8) - written;
+                    }
+                }
+                finally { Interlocked.Exchange(ref busy, 0); }
+            }, null, 0, 1000);
+        }
+
         public static void Need(bool ok, string why) { if (!ok) throw new Stop(why); }
         public static Win32Exception Last() { return new Win32Exception(Marshal.GetLastWin32Error()); }
         static void Check() { Need(!Stopped, "已经停止"); }
@@ -456,16 +484,26 @@ namespace Mocha
             finally { Native.CloseHandle(token); }
         }
 
-        static void Apply(string file, string rest, uint index, string root, Action<double> progress)
+        static void Apply(string file, string rest, uint index, long entries, string root, Action<double> progress)
         {
             uint result;
             string tmp = Path.Combine(Path.GetTempPath(), "mocha-flash-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(tmp);
             IntPtr wim = IntPtr.Zero, image = IntPtr.Zero;
             int errors = 0;
+            long said = -1;
+            AllFiles = entries;
             Native.WimMessage back = delegate(uint what, IntPtr w, IntPtr l, IntPtr user)
             {
-                if (what == 0x9478) progress(w.ToInt64() / 100.0);                      // WIM_MSG_PROGRESS
+                // The per cent of Windows is not good for this: it can stand still for minutes at the beginning and at the end. (Rufus does without it too.)
+                // The files are counted instead; some folders come twice. If none are reported, its per cent is better than nothing.
+                if (what == 0x9479) progress(Math.Min(.99, (double)Interlocked.Increment(ref Files) / Math.Max(1, entries)));                // WIM_MSG_PROCESS: one more file
+                else if (what == 0x9478)                                                // WIM_MSG_PROGRESS
+                {
+                    long n = w.ToInt64();
+                    if (n / 10 != said) { said = n / 10; Log("Windows says " + n + " % at " + Interlocked.Read(ref Files) + " of " + entries + " files"); }
+                    if (Interlocked.Read(ref Files) == 0) progress(Math.Min(.99, n / 100.0));
+                }
                 else if (what == 0x947F) { errors++; Log("wimgapi: " + new Win32Exception(l.ToInt32()).Message + " " + Marshal.PtrToStringUni(w)); }      // WIM_MSG_ERROR
                 return Stopped ? 0xFFFFFFFF : 0;                                        // WIM_MSG_ABORT_IMAGE
             };
@@ -522,6 +560,7 @@ namespace Mocha
                     total += long.Parse(rows[rows.Count - 1][1]) + 65536;
                 }
             Need(rows.Count > 0, "系统包里的文件清单是空的");
+            AllFiles = rows.Count;
             rows.Sort(delegate(string[] a, string[] b) { return string.CompareOrdinal(a[2], b[2]); });
             var seen = new Dictionary<ulong, string>();
             var block = new byte[1 << 20];
@@ -565,6 +604,7 @@ namespace Mocha
                 }
                 if (wrong != null && ++bad <= 20) Log("differs: " + row[2] + ": " + wrong);
                 done += size + 65536;
+                Files++;
                 progress(Math.Min(.99, (double)done / total));
             }
             Need(bad == 0, "从卡上读回来的文件有 " + bad + " 个和系统包不一样，这张卡可能是坏的，请换一张卡");
@@ -583,7 +623,8 @@ namespace Mocha
             Stopped = Emptied = false;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var p = Package(folder);
-            Action<int> at = delegate(int n) { Check(); say(n, -1); };
+            Action<int> at = delegate(int n) { Check(); Files = AllFiles = 0; say(n, -1); };
+            Written = Taken = -1;
             at(0);
             Privileges();
             CheckPackage(folder, p, delegate(double x) { say(0, x); });
@@ -603,6 +644,7 @@ namespace Mocha
             Native.SetErrorMode(0x8001);                                                // no boxes of Windows about a missing card
             Native.SetThreadExecutionState(0x80000001);                                 // stay awake
             using (var disk = Open(@"\\.\PhysicalDrive" + seen.Number, Read | Write))
+            using (Watch(seen.Number))
                 try
                 {
                     if (disk.IsInvalid) throw Last();
@@ -652,7 +694,7 @@ namespace Mocha
                     Format(root, seen.Removable, "NTFS", "Windows", 4096);
 
                     at(4);
-                    Apply(At(folder, windows["file"]), windows.ContainsKey("base") ? At(folder, windows["base"]) : null, Convert.ToUInt32(windows["index"]), root, delegate(double x) { say(4, x); });
+                    Apply(At(folder, windows["file"]), windows.ContainsKey("base") ? At(folder, windows["base"]) : null, Convert.ToUInt32(windows["index"]), Convert.ToInt64(windows["entries"]), root, delegate(double x) { say(4, x); });
 
                     if (data)
                     {

@@ -20,6 +20,9 @@ try {
     # and the package that was just made out of an image
     & $test card (Resolve-Path $Tool).Path $disk[0].Number
     $card = $card -bor $LASTEXITCODE
+    # and as many files as a real system has: the window must always have something to show
+    & $test many (Resolve-Path $Package).Path $disk[0].Number
+    $card = $card -bor $LASTEXITCODE
 } finally {
     Part @("select vdisk file=`"$file`"", 'detach vdisk')
     Remove-Item $file

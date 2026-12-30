@@ -135,8 +135,8 @@ namespace Mocha
                         to.Write(d, 0, k);
                         n -= k;
                         done += k;
+                        progress((double)done / total);
                     }
-                    progress((double)done / total);
                 }
                 h.TransformFinalBlock(block, 0, 0);
                 Need(done == total && Hex(h.Hash) == (string)want["sha256"], "拼出来的 " + Path.GetFileName(target) + " 不对。请重新解压整个工具再试");
@@ -244,7 +244,9 @@ namespace Mocha
         {
             var begun = Stopwatch.StartNew();
             Flash.Stopped = false;
-            say(0, 0);
+            Flash.Files = Flash.AllFiles = 0;
+            Flash.Written = Flash.Taken = -1;
+            say(0, -1);
             var plan = Plan(folder);
             var key = new List<string>();
             if (firmware != null) key.Add("wlan");
@@ -267,7 +269,7 @@ namespace Mocha
                 say(1, -1);
                 Extract(image, found.Index, Flash.Sub(plan, "sources"), tmp, files);
                 foreach (var x in chip) files[x.Key] = new MemoryStream(x.Value, false);
-                say(2, 0);
+                say(2, -1);
                 var ours = Flash.Sub(plan, "ours");
                 var store = new MemoryStream((int)Convert.ToInt64(ours["bytes"]));
                 try { using (var z = new GZipStream(File.OpenRead(Path.Combine(folder, "制作", (string)ours["file"])), CompressionMode.Decompress)) z.CopyTo(store); }
