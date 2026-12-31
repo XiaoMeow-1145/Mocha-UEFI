@@ -8,8 +8,8 @@ set NET=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 set REF=/r:"%NET%\WPF\PresentationFramework.dll" /r:"%NET%\WPF\PresentationCore.dll" /r:"%NET%\WPF\WindowsBase.dll" /r:"%NET%\System.Xaml.dll" /r:"%NET%\System.Web.Extensions.dll" /r:"%NET%\System.IO.Compression.dll" /r:"%NET%\System.IO.Compression.FileSystem.dll"
 set ALL=/nologo /utf8output /codepage:65001 /optimize+ /warnaserror+ /platform:x64 %REF% /resource:style.xaml,style.xaml /resource:..\app\words.json,words.json /win32manifest:app.manifest
 if "%1"=="test" (
-  "%NET%\csc.exe" %ALL% /target:exe /define:TEST /out:test.exe Flash.cs Make.cs Window.cs Test.cs
+  "%NET%\csc.exe" %ALL% /target:exe /define:TEST /out:test.exe Flash.cs Image.cs Make.cs Window.cs Test.cs
 ) else (
-  "%NET%\csc.exe" %ALL% /target:winexe /out:flash.exe Flash.cs Make.cs Window.cs
+  "%NET%\csc.exe" %ALL% /target:winexe /out:flash.exe Flash.cs Image.cs Make.cs Window.cs
 )
 exit /b %errorlevel%

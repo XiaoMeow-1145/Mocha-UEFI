@@ -3,9 +3,10 @@
 //
 // Only a removable card is accepted, never a disk that carries the running Windows or this package. The handle of the disk stays open
 // from the first check to the end, and the reader's count of card changes must stay the one that the user has seen.
-// The order: the old partitions go, the boot partition is written without its first sector, C: and D: are made without drive letters,
-// everything is read back, and only then the boot partition gets its first sector. A card whose writing broke off is emptied; one that
-// was pulled out in the middle cannot be started.
+// The order: C: and D: are made and compared in a file on this computer (Image.cs); the card is not touched until that is right. Then its old
+// partitions go, the boot partition is written without its first sector, C: and D: follow from the front to the back, everything is read
+// back, and only then the boot partition gets its first sector. A card whose writing broke off is emptied; one that was pulled out in the
+// middle cannot be started.
 // C# 5: the compiler that is part of Windows builds this (build.cmd).
 using System;
 using System.Collections.Generic;
@@ -132,21 +133,23 @@ namespace Mocha
         static readonly Guid EspType = new Guid("C12A7328-F81F-11D2-BA4B-00A0C93EC93B"), MsrType = new Guid("E3C9E316-0B5C-4DB8-817D-F92DF00215AE"),
                              BasicType = new Guid("EBD0A0A2-B9E5-4433-87C0-68B6B72699C7");
         const uint Read = 0x80000000, Write = 0x40000000, ShareAll = 3, OpenExisting = 3;
-        public static readonly string[] Steps = { "检查系统包", "清掉旧的分区", "写启动分区", "分区，格式化 C 盘", "写入 Windows", "做 D 盘", "等数据全部写进卡里",
-                                                  "从卡上读回来核对", "打开启动分区" };
+        public static readonly string[] Steps = { "检查系统包", "先在电脑上做好系统", "核对做好的系统", "清掉卡上旧的分区", "写启动分区", "写进卡里", "从卡上读回来核对", "打开启动分区" };
+        public const int FirstOnCard = 3, Writes = 5, ReadsBack = 6;                    // before the first of them the card is as it was
         public static volatile bool Stopped;
         public static Action<string> Log = delegate { };
 
         // Signs of life for the window and the log. Several steps have no per cent, and that of Windows for unpacking can stand still for a long time.
         public static long Files, AllFiles;                                             // of the step that goes on; AllFiles 0: it does not count files
         public static long Written = -1, Taken = -1;                                    // bytes that the disk itself has written and read since the start; -1: it does not say
+        public static long Orders;                                                      // in how many pieces it was told to write
 
         /// <summary>Asks the disk once a second how much it has really written.</summary>
         static Timer Watch(int number)
         {
-            long written = -1, taken = 0;
+            long written = -1, taken = 0, orders = 0;
             int busy = 0;
             Written = Taken = -1;
+            Orders = 0;
             return new Timer(delegate
             {
                 if (Interlocked.Exchange(ref busy, 1) != 0) return;                     // the last question has not been answered yet
@@ -155,8 +158,9 @@ namespace Mocha
                     using (var h = Open(@"\\.\PhysicalDrive" + number, 0))
                     {
                         byte[] d = h.IsInvalid ? null : Ask(h, 0x70020, null, 88);        // IOCTL_DISK_PERFORMANCE
-                        if (d == null || d.Length < 16) return;
-                        if (written < 0) { taken = BitConverter.ToInt64(d, 0); written = BitConverter.ToInt64(d, 8); }
+                        if (d == null || d.Length < 48) return;
+                        if (written < 0) { taken = BitConverter.ToInt64(d, 0); written = BitConverter.ToInt64(d, 8); orders = BitConverter.ToUInt32(d, 44); }
+                        Orders = BitConverter.ToUInt32(d, 44) - orders;
                         Taken = BitConverter.ToInt64(d, 0) - taken;
                         Written = BitConverter.ToInt64(d, 8) - written;
                     }
@@ -299,6 +303,12 @@ namespace Mocha
         }
 
         // ---- the package --------------------------------------------------------------------------------
+        // What v0.2.0 to v0.2.2 made (listing_sha256 of the four kinds): their timer extension stops Windows at every start with a blue screen
+        static readonly string[] Broken = { "9bae54649000820555db64d6a664d418fa4cf232d86e20d41feaa736f41b9c6e",
+            "7252ebaae00f63c7c4ceffa97aa1fc16621d64bade1080132dfde904e230d4a1",
+            "93baa35ecfa2ad55b7a79b04b5ef211f77f55d8609a258efb4f5799ccce8a8cf",
+            "f75a8b8da4dcb0f90faba21f22dc36a61e4df7d292a84e69a15d78d96f4171fc" };
+
         public static Dictionary<string, object> Package(string folder)
         {
             Dictionary<string, object> p;
@@ -309,6 +319,9 @@ namespace Mocha
                 throw new Stop("系统包不完整：系统\\package.json 坏了。请重新复制整个刷机包");
             }
             Need(p.ContainsKey("format") && (Convert.ToInt32(p["format"]) == 2 || Convert.ToInt32(p["format"]) == 3), "这个系统包是给别的版本的工具用的");
+            object about, listing;
+            if (p.TryGetValue("windows", out about) && about is Dictionary<string, object> && ((Dictionary<string, object>)about).TryGetValue("listing_sha256", out listing))
+                Need(Array.IndexOf(Broken, listing as string) < 0, "这个系统包是旧版工具做的，刷进去一开机就会蓝屏。请删掉“系统”文件夹，再打开这个工具重新做一次");
             return p;
         }
 
@@ -358,15 +371,17 @@ namespace Mocha
         }
 
         /// <summary>Locks and dismounts; the volume stays locked until the handle is closed. Nothing is forced.</summary>
-        static SafeFileHandle Lock(Volume v)
+        static SafeFileHandle Lock(Volume v, int seconds = 5)
         {
             var h = Open(v.Name.TrimEnd('\\'), Read | Write);
             if (h.IsInvalid) throw Last();
             for (int i = 0; Ask(h, 0x90018, null, 0) == null; i++)                      // FSCTL_LOCK_VOLUME
             {
-                if (i == 20)
+                bool stop = seconds > 5 && Stopped;                                     // emptying a card goes on after a stop
+                if (i == 4 * seconds || stop)
                 {
                     h.Dispose();
+                    Need(!stop, "已经停止");
                     throw new Stop("有程序正在用这张卡" + (v.Points.Count > 0 ? "（" + v.Points[0].TrimEnd('\\') + "）" : "") + "。请关掉打开着卡的窗口，再试一次");
                 }
                 Thread.Sleep(250);
@@ -436,7 +451,7 @@ namespace Mocha
                 foreach (var v in Volumes()) if (v.Disk == number && v.At == at) return v;
                 Thread.Sleep(250);
             }
-            throw new Stop("电脑没有认出新的分区，请拔下卡重新插一次再试");
+            throw new Stop("电脑没有认出新的分区。请拔下卡重新插一次再试；还不行就重新启动电脑");
         }
 
         /// <summary>The first free drive letter; the card keeps it. (Windows gives none by itself once one has been taken away.)</summary>
@@ -464,7 +479,7 @@ namespace Mocha
             var name = new StringBuilder(64);
             bool ok = Native.GetVolumeInformationW(root, null, 0, out serial, out longest, out flags, name, name.Capacity);
             Log("format " + root + " " + system + " -> " + answer + " " + name);
-            Need(answer == 1 && ok && name.ToString().Equals(system, StringComparison.OrdinalIgnoreCase), "格式化没有成功，卡可能是坏的");
+            Need(answer == 1 && ok && name.ToString().Equals(system, StringComparison.OrdinalIgnoreCase), "在电脑上格式化没有成功，请重新启动电脑再试一次");
             Need(cluster == 0 || (Native.GetDiskFreeSpaceW(root, out sectors, out bytes, out free, out total) && sectors * bytes == cluster), "格式化的结果不对");
         }
 
@@ -521,7 +536,7 @@ namespace Mocha
                 Check();
                 Log("WIMApplyImage -> " + ok + (ok ? "" : " " + why.NativeErrorCode + " " + why.Message) + ", errors " + errors);
                 if (!ok) throw why;
-                Need(errors == 0, "有 " + errors + " 个文件没有写成，卡可能是坏的");
+                Need(errors == 0, "有 " + errors + " 个文件没有写成，可能是杀毒软件拦住了。请先关掉实时防护，再试一次");
             }
             finally
             {
@@ -532,16 +547,6 @@ namespace Mocha
             }
         }
 
-        /// <summary>Everything goes to the card, and what is read from now on comes from there, not from memory.</summary>
-        static void Forget(Volume v)
-        {
-            using (var h = Open(v.Name.TrimEnd('\\'), Read | Write))
-            {
-                if (h.IsInvalid || !Native.FlushFileBuffers(h)) throw Last();
-            }
-            Lock(v).Dispose();
-        }
-
         static Stream Unpacked(string file)
         {
             Stream f = File.OpenRead(file);
@@ -549,7 +554,7 @@ namespace Mocha
         }
 
         /// <summary>Reads every file of the list back and compares size and SHA-1. Names that lead to the same file are read once.</summary>
-        static int Compare(string list, string root, Action<double> progress)
+        public static int Compare(string list, string root, Action<double> progress)
         {
             var rows = new List<string[]>();
             long total = 0, done = 0;
@@ -582,7 +587,7 @@ namespace Mocha
                         string hash;
                         if (!seen.TryGetValue(id, out hash))
                         {
-                            using (var sha = SHA1.Create())
+                            using (var sha = new SHA1Cng())
                             {
                                 int n = 0;
                                 long at = 0;
@@ -607,30 +612,226 @@ namespace Mocha
                 Files++;
                 progress(Math.Min(.99, (double)done / total));
             }
-            Need(bad == 0, "从卡上读回来的文件有 " + bad + " 个和系统包不一样，这张卡可能是坏的，请换一张卡");
+            Need(bad == 0, "在电脑上做好的系统有 " + bad + " 个文件和系统包不一样，可能是杀毒软件动过它们。请先关掉实时防护，再试一次");
             progress(1);
             return rows.Count;
         }
 
         // ---- the work -----------------------------------------------------------------------------------
-        public class Result { public int Files; public double Seconds; }
+        public class Result { public int Files, Again; public double Seconds; }
 
         /// <summary>say(step, part or -1). Emptied tells after an error whether the card has lost what was on it.</summary>
         public static bool Emptied;
+#if TEST
+        public static Func<long, bool> Spoil = delegate { return false; };              // a card that gives something else back at this place
+#endif
+
+        /// <summary>What the system takes on the disk: a content that is there under several names counts once.</summary>
+        static long RoomFor(string list)
+        {
+            var seen = new HashSet<string>();
+            long sum = 0;
+            using (var r = new StreamReader(Unpacked(list), Encoding.UTF8))
+                for (string line; (line = r.ReadLine()) != null;)
+                {
+                    var x = line.Split(new[] { '\t' }, 3);
+                    if (seen.Add(x[0])) sum += (long.Parse(x[1]) + 4095) / 4096 * 4096;
+                }
+            return sum + GiB;
+        }
+
+        /// <summary>Marks the MiB of the disk that the file system of this partition uses.</summary>
+        static void Used(bool[] used, Part part, Volume v)
+        {
+            Action<long, long> mark = delegate(long from, long to) { for (long i = (part.At + from) / MiB; i <= (part.At + to - 1) / MiB; i++) used[i] = true; };
+            uint sectors, bytes, free, total;
+            if (!Native.GetDiskFreeSpaceW(v.Name, out sectors, out bytes, out free, out total)) throw Last();
+            long cluster = (long)sectors * bytes;
+            using (var h = Open(v.Name.TrimEnd('\\'), Read))
+            {
+                if (h.IsInvalid) throw Last();
+                byte[] start = Ask(h, 0x90234, null, 8);                                // FSCTL_GET_RETRIEVAL_POINTER_BASE: where the first cluster is, in sectors
+                byte[] map = Ask(h, 0x9006F, new byte[8], (int)(part.Size / cluster / 8 + 32));      // FSCTL_GET_VOLUME_BITMAP
+                Need(start != null && start.Length == 8 && map != null && map.Length > 16, "电脑上做好的系统读不出来，请重新启动电脑再试一次");
+                long first = BitConverter.ToInt64(start, 0) * bytes, count = BitConverter.ToInt64(map, 8);
+                Need(BitConverter.ToInt64(map, 0) == 0 && first + count * cluster <= part.Size && map.Length >= 16 + (count + 7) / 8, "电脑上做好的系统读不出来，请重新启动电脑再试一次");
+                mark(0, Math.Max(first, MiB));
+                mark(part.Size - MiB, part.Size);                                       // NTFS keeps a second boot sector behind the last cluster
+                long n = 0;
+                for (long i = 0; i < count; i++)
+                {
+                    if ((i & 7) == 0 && map[16 + (i >> 3)] == 0) { i += 7; continue; }
+                    if ((map[16 + (i >> 3)] >> (int)(i & 7) & 1) == 0) continue;
+                    n++;
+                    mark(first + i * cluster, first + (i + 1) * cluster);
+                }
+                Log(part.Name + ": " + n + " of " + count + " clusters of " + cluster + " bytes, the first at " + first);
+            }
+        }
+
+        /// <summary>C: and D: in a file on this computer, compared with the package. The card is only looked at.</summary>
+        static DiskFile Prepare(string folder, Dictionary<string, object> windows, Disk card, List<Part> parts, Action<int> at, Action<int, double> say, out List<Piece> pieces, out int files)
+        {
+            string list = At(folder, windows["hashes"]);
+            long need = RoomFor(list), most;
+            var places = DiskFile.Places(folder, card.Number, need, out most);
+            Need(places.Count > 0, "电脑上要空出 " + Math.Ceiling(need / 1e9) + " GB 才能先把系统做好，现在最空的盘只有 " + (most / 1e9).ToString("F1") + " GB。请清理一下再试。写完会自动删掉");
+            DiskFile image = null;
+            for (int i = 0; image == null; i++)
+                try { image = new DiskFile(places[i], card.Bytes); }
+                catch (Win32Exception e)
+                {
+                    Log(places[i] + ": " + e.NativeErrorCode + " " + e.Message);
+                    Need(i + 1 < places.Count, "电脑上建不了临时的虚拟磁盘（" + e.Message.Trim() + "）。请重新启动电脑再试；还不行就换一台电脑");
+                }
+            var mounted = new List<string>();
+            var locks = new List<SafeFileHandle>();
+            try
+            {
+                parts = parts.FindAll(delegate(Part q) { return q.Type == BasicType; });
+                var volumes = new List<Volume>();
+                SafeFileHandle disk = null;
+                try
+                {
+                    for (int i = 0; (disk = Open(@"\\.\PhysicalDrive" + image.Number, Read | Write)).IsInvalid; i++)
+                    {
+                        if (i == 40) throw Last();
+                        Check();
+                        Thread.Sleep(250);
+                    }
+                    var online = new byte[40];                                          // some computers keep new disks off, or read-only
+                    BitConverter.GetBytes(40).CopyTo(online, 0);
+                    BitConverter.GetBytes(3L).CopyTo(online, 16);
+                    Ask(disk, 0x7C0F4, online, 0);                                      // IOCTL_DISK_SET_DISK_ATTRIBUTES
+                    var id = Guid.NewGuid();                                            // other numbers than on the card: two disks with the same one get in each other's way
+                    Make(disk, id);
+                    SetTable(disk, id, parts.ConvertAll(delegate(Part q) { return new Part { At = q.At, Size = q.Size, Type = q.Type, Id = Guid.NewGuid(), Name = q.Name }; }), false);
+                    foreach (var q in parts) volumes.Add(Wait(image.Number, q.At));
+                }
+                finally { if (disk != null) disk.Dispose(); }
+                foreach (var v in volumes)
+                {
+                    string root = Mount(v);
+                    mounted.Add(root);
+                    if (mounted.Count == 1) Format(root, false, "NTFS", "Windows", 4096); else Format(root, false, "exFAT", "DATA", 0);
+                }
+                Apply(At(folder, windows["file"]), windows.ContainsKey("base") ? At(folder, windows["base"]) : null, Convert.ToUInt32(windows["index"]), Convert.ToInt64(windows["entries"]), mounted[0], delegate(double x) { say(1, x); });
+
+                at(2);
+                files = Compare(list, mounted[0], delegate(double x) { say(2, x); });
+                foreach (string m in mounted) Native.DeleteVolumeMountPointW(m);
+                mounted.Clear();
+                foreach (var v in volumes) locks.Add(Lock(v, 60));                      // flushes, and nobody gets in again before it is read-only
+                image.Freeze();
+                foreach (var h in locks) h.Dispose();
+                locks.Clear();
+
+                var used = new bool[card.Bytes / MiB + 1];
+                foreach (var q in parts) Used(used, q, Wait(image.Number, q.At));
+                pieces = new List<Piece>();
+                var last = new List<Piece>();                                           // the beginnings of the partitions: before them nobody takes them for a file system
+                for (long i = 0; i < used.Length; i++)
+                {
+                    if (!used[i]) continue;
+                    bool head = parts.Exists(delegate(Part q) { return q.At == i * MiB; });
+                    var before = pieces.Count > 0 ? pieces[pieces.Count - 1] : null;
+                    if (head) last.Add(new Piece { At = i * MiB, Size = (int)MiB });
+                    else if (before != null && before.At + before.Size == i * MiB && before.Size < Block) before.Size += (int)MiB;
+                    else pieces.Add(new Piece { At = i * MiB, Size = (int)MiB });
+                }
+                pieces.AddRange(last);
+                return image;
+            }
+            catch
+            {
+                foreach (string m in mounted) Native.DeleteVolumeMountPointW(m);
+                foreach (var h in locks) h.Dispose();
+                image.Dispose();
+                throw;
+            }
+        }
+
+        static void Make(SafeFileHandle disk, Guid id)
+        {
+            var create = new byte[24];
+            BitConverter.GetBytes(1).CopyTo(create, 0);
+            id.ToByteArray().CopyTo(create, 4);
+            BitConverter.GetBytes(128).CopyTo(create, 20);
+            Tell(disk, 0x7C058, create);                                                // IOCTL_DISK_CREATE_DISK
+            Tell(disk, 0x70140, null);
+        }
+
+        /// <summary>One piece from the file to the card. A reader that loses a word now and then is asked again.</summary>
+        static void Carry(SafeFileHandle from, SafeFileHandle card, Disk seen, Piece x, byte[] block)
+        {
+            Get(from, block, x.Size, x.At);
+            using (var h = new SHA256Cng()) x.Hash = h.ComputeHash(block, 0, x.Size);
+            for (int i = 0; ; i++)
+                try { Put(card, block, x.Size, x.At); return; }
+                catch (Win32Exception e)
+                {
+                    Log("writing at " + x.At / MiB + " MiB: " + e.NativeErrorCode + " " + e.Message);
+                    if (i == 3) throw;
+                    Thread.Sleep(1000);
+                    Check();
+                    Need(seen.Same(Look(seen.Number, Volumes())), "写的时候卡松了，或者读卡器断开过。请换一个 USB 口或者读卡器再试");
+                }
+        }
+
+        static bool Right(SafeFileHandle card, Piece x, byte[] block)
+        {
+            for (int i = 0; ; i++)
+                try { Get(card, block, x.Size, x.At); break; }
+                catch (Win32Exception e)
+                {
+                    Log("reading at " + x.At / MiB + " MiB: " + e.NativeErrorCode + " " + e.Message);
+                    if (i == 3) throw;
+                    Thread.Sleep(1000);
+                    Check();
+                }
+#if TEST
+            if (Spoil(x.At)) block[0] ^= 1;
+#endif
+            byte[] hash;
+            using (var h = new SHA256Cng()) hash = h.ComputeHash(block, 0, x.Size);
+            for (int i = 0; i < hash.Length; i++) if (hash[i] != x.Hash[i]) return false;
+            return true;
+        }
+
+        /// <summary>Reads everything back. Up to 8 wrong pieces are written once more, and then everything has to be right. Returns how many there were.</summary>
+        static int ReadBack(SafeFileHandle from, SafeFileHandle card, Disk seen, List<Piece> pieces, long total, byte[] block, Action<double> progress)
+        {
+            int again = 0;
+            for (int round = 0; ; round++)
+            {
+                var wrong = new List<Piece>();
+                long done = 0;
+                foreach (var x in pieces)
+                {
+                    Check();
+                    if (!Right(card, x, block)) { wrong.Add(x); Log("differs at " + x.At / MiB + " MiB"); }
+                    Need(wrong.Count <= 8 && (round == 0 || wrong.Count == 0), "从卡上读回来的东西和写进去的不一样（第 " + (x.At / 1e9).ToString("F1") + " GB 附近）。这张卡可能是坏的，或者容量是假的，请换一张卡");
+                    done += x.Size;
+                    progress((double)done / total);
+                }
+                if (wrong.Count == 0) return again;
+                again = wrong.Count;
+                foreach (var x in wrong) Carry(from, card, seen, x, block);
+            }
+        }
 
         public static Result Run(string folder, Disk seen, int cGiB, bool data, Action<int, double> say)
         {
             Stopped = Emptied = false;
             var watch = System.Diagnostics.Stopwatch.StartNew();
             var p = Package(folder);
-            Action<int> at = delegate(int n) { Check(); Files = AllFiles = 0; say(n, -1); };
+            Action<int> at = delegate(int n) { Check(); Files = AllFiles = 0; say(n, -1); Log("  after " + (int)watch.Elapsed.TotalSeconds + " s; the card was written to " + Orders + " times"); };
             Written = Taken = -1;
             at(0);
             Privileges();
             CheckPackage(folder, p, delegate(double x) { say(0, x); });
             long[] sizes = Layout(seen.Bytes, cGiB, data);
             var esp = Sub(p, "esp");
-            var windows = Sub(p, "windows");
             var ids = Sub(p, "ids");
             var table = new Guid((string)ids["disk"]);
             var parts = new List<Part> {
@@ -640,9 +841,9 @@ namespace Mocha
             if (data) parts.Add(new Part { At = WindowsAt + sizes[0], Size = sizes[1], Type = BasicType, Id = Guid.NewGuid(), Name = "Data" });
             Need(Convert.ToInt64(esp["bytes"]) == EspSize, "系统包里的启动分区大小不对");
 
-            var mounted = new List<string>();
             Native.SetErrorMode(0x8001);                                                // no boxes of Windows about a missing card
             Native.SetThreadExecutionState(0x80000001);                                 // stay awake
+            var locks = new List<SafeFileHandle>();
             using (var disk = Open(@"\\.\PhysicalDrive" + seen.Number, Read | Write))
             using (Watch(seen.Number))
                 try
@@ -651,90 +852,136 @@ namespace Mocha
                     var now = Look(seen.Number, Volumes());
                     Need(seen.Same(now), "卡换过了，或者松动过。请回去重新选卡");
                     Need(now.WhyNot == null, now.WhyNot);
+                    foreach (var v in Volumes()) if (v.Disk == seen.Number) Lock(v).Dispose();      // in use: say so now, not after minutes
 
                     at(1);
-                    foreach (var v in Volumes()) if (v.Disk == seen.Number) Lock(v).Dispose();      // in use: say so before anything is lost
-                    Emptied = true;
-                    Empty(disk, seen.Number, seen.Bytes);
-                    var zero = new byte[MiB];
-                    foreach (var q in parts) if (q.At != EspAt) Put(disk, zero, zero.Length, q.At);
-
-                    at(2);
-                    var first = new byte[512];
-                    var block = new byte[Block];
-                    using (var h = SHA256.Create())
-                    using (var f = Unpacked(At(folder, esp["file"])))
+                    List<Piece> pieces;
+                    int files, again;
+                    using (var image = Prepare(folder, Sub(p, "windows"), seen, parts, at, say, out pieces, out files))
+                    using (var from = Open(@"\\.\PhysicalDrive" + image.Number, Read))
                     {
-                        for (long done = 0; done < EspSize; done += Block)
+                        if (from.IsInvalid) throw Last();
+                        long total = 0, done = 0;
+                        foreach (var x in pieces) total += x.Size;
+                        Log(pieces.Count + " pieces, " + total / MiB + " MiB");
+
+                        at(3);
+                        Need(seen.Same(Look(seen.Number, Volumes())), "卡换过了，或者松动过。请回去重新选卡");
+                        foreach (var v in Volumes()) if (v.Disk == seen.Number) Lock(v).Dispose();
+                        Emptied = true;
+                        Empty(disk, seen.Number, seen.Bytes);
+                        var zero = new byte[MiB];
+                        foreach (var q in parts) if (q.At != EspAt) Put(disk, zero, zero.Length, q.At);
+
+                        at(4);
+                        var first = new byte[512];
+                        var block = new byte[Block];
+                        using (var h = SHA256.Create())
+                        using (var f = Unpacked(At(folder, esp["file"])))
+                        {
+                            for (long there = 0; there < EspSize; there += Block)
+                            {
+                                Check();
+                                int have = 0, n;
+                                while (have < Block && (n = f.Read(block, have, Block - have)) > 0) have += n;
+                                Need(have == Block, "系统包里的启动分区坏了");
+                                h.TransformBlock(block, 0, Block, null, 0);
+                                if (there == 0) { Array.Copy(block, first, 512); Array.Clear(block, 0, 512); }
+                                Put(disk, block, Block, EspAt + there);
+                                say(4, (double)(there + Block) / EspSize);
+                            }
+                            h.TransformFinalBlock(block, 0, 0);
+                            Need(f.ReadByte() < 0 && Hex(h.Hash) == (string)esp["sha256"], "系统包里的启动分区坏了");
+                        }
+
+                        at(5);
+                        Make(disk, table);
+                        SetTable(disk, table, parts, false);                            // without letters, so the desktop does not ask to format what is not ready
+                        foreach (var q in parts) if (q.Type == BasicType) locks.Add(Lock(Wait(seen.Number, q.At), 30));      // ours alone until the end
+                        foreach (var x in pieces)
                         {
                             Check();
-                            int have = 0, n;
-                            while (have < Block && (n = f.Read(block, have, Block - have)) > 0) have += n;
-                            Need(have == Block, "系统包里的启动分区坏了");
-                            h.TransformBlock(block, 0, Block, null, 0);
-                            if (done == 0) { Array.Copy(block, first, 512); Array.Clear(block, 0, 512); }
-                            Put(disk, block, Block, EspAt + done);
-                            say(2, (double)(done + Block) / EspSize);
+                            Carry(from, disk, seen, x, block);
+                            done += x.Size;
+                            say(5, (double)done / total);
                         }
-                        h.TransformFinalBlock(block, 0, 0);
-                        Need(f.ReadByte() < 0 && Hex(h.Hash) == (string)esp["sha256"], "系统包里的启动分区坏了");
-                    }
+                        if (!Native.FlushFileBuffers(disk) && Marshal.GetLastWin32Error() != 1) throw Last();      // 1: this disk has nothing to flush
 
-                    at(3);
-                    var create = new byte[24];
-                    BitConverter.GetBytes(1).CopyTo(create, 0);
-                    table.ToByteArray().CopyTo(create, 4);
-                    BitConverter.GetBytes(128).CopyTo(create, 20);
-                    Tell(disk, 0x7C058, create);                                        // IOCTL_DISK_CREATE_DISK
-                    Tell(disk, 0x70140, null);
-                    SetTable(disk, table, parts, false);
-                    var volume = Wait(seen.Number, WindowsAt);
-                    string root = Mount(volume);
-                    mounted.Add(root);
-                    Format(root, seen.Removable, "NTFS", "Windows", 4096);
+                        at(6);
+                        again = ReadBack(from, disk, seen, pieces, total, block, delegate(double x) { say(6, x); });
 
-                    at(4);
-                    Apply(At(folder, windows["file"]), windows.ContainsKey("base") ? At(folder, windows["base"]) : null, Convert.ToUInt32(windows["index"]), Convert.ToInt64(windows["entries"]), root, delegate(double x) { say(4, x); });
-
-                    if (data)
-                    {
-                        at(5);
-                        var d = Wait(seen.Number, parts[3].At);
-                        string there = Mount(d);
-                        mounted.Add(there);
-                        Format(there, seen.Removable, "exFAT", "DATA", 0);
-                        Forget(d);
-                    }
-
-                    at(6);
-                    Forget(volume);
-
-                    at(7);
-                    int files = Compare(At(folder, windows["hashes"]), root, delegate(double x) { say(7, x); });
-
-                    at(8);
-                    Lock(volume).Dispose();
-                    Put(disk, first, 512, EspAt);
-                    if (!Native.FlushFileBuffers(disk) && Marshal.GetLastWin32Error() != 1) throw Last();      // 1: this disk has nothing to flush
-                    using (var h = SHA256.Create())
-                    {
-                        for (long done = 0; done < EspSize; done += Block) { Get(disk, block, Block, EspAt + done); h.TransformBlock(block, 0, Block, null, 0); }
-                        h.TransformFinalBlock(block, 0, 0);
-                        Need(Hex(h.Hash) == (string)esp["sha256"], "读回来的启动分区和系统包不一样，这张卡可能是坏的");
+                        at(7);
+                        foreach (var h in locks) h.Dispose();
+                        locks.Clear();
+                        Put(disk, first, 512, EspAt);
+                        if (!Native.FlushFileBuffers(disk) && Marshal.GetLastWin32Error() != 1) throw Last();
+                        using (var h = SHA256.Create())
+                        {
+                            for (long there = 0; there < EspSize; there += Block) { Get(disk, block, Block, EspAt + there); h.TransformBlock(block, 0, Block, null, 0); }
+                            h.TransformFinalBlock(block, 0, 0);
+                            Need(Hex(h.Hash) == (string)esp["sha256"], "读回来的启动分区和系统包不一样，这张卡可能是坏的");
+                        }
                     }
                     SetTable(disk, table, parts, true);
                     CheckTable(disk, table, parts);
-                    return new Result { Files = files, Seconds = watch.Elapsed.TotalSeconds };
+                    foreach (var q in parts)
+                        if (q.Type == BasicType)
+                            try { Letter(seen.Number, q.At); }
+                            catch (Stop e) { Log("no letter: " + e.Message); }           // the tablet does not need it
+                    Log("done after " + (int)watch.Elapsed.TotalSeconds + " s; the card was written to " + Orders + " times, " + again + " pieces twice");
+                    return new Result { Files = files, Again = again, Seconds = watch.Elapsed.TotalSeconds };
                 }
                 catch
                 {
-                    foreach (string m in mounted) Native.DeleteVolumeMountPointW(m);
+                    foreach (var h in locks) h.Dispose();
                     if (Emptied)
                         try { Empty(disk, seen.Number, seen.Bytes); }                   // not half a system
                         catch (Exception e) { Log("emptying: " + e.Message); }
                     throw;
                 }
                 finally { Native.SetThreadExecutionState(0x80000000); }
+        }
+
+#if TEST
+        /// <summary>As versions 1.0 and 1.1 did it: every file straight to the card. Says how often and how much was written.</summary>
+        public static long[] OldWay(string folder, Disk seen)
+        {
+            var p = Package(folder);
+            var windows = Sub(p, "windows");
+            var parts = new List<Part> { new Part { At = WindowsAt, Size = Layout(seen.Bytes, CMin, false)[0], Type = BasicType, Id = Guid.NewGuid(), Name = "Windows" } };
+            var id = Guid.NewGuid();
+            Privileges();
+            using (var disk = Open(@"\\.\PhysicalDrive" + seen.Number, Read | Write))
+            {
+                Empty(disk, seen.Number, seen.Bytes);
+                Make(disk, id);
+                SetTable(disk, id, parts, false);
+                var v = Wait(seen.Number, WindowsAt);
+                string root = Mount(v);
+                using (Watch(seen.Number))
+                {
+                    Thread.Sleep(1500);
+                    Format(root, seen.Removable, "NTFS", "Windows", 4096);
+                    Apply(At(folder, windows["file"]), null, Convert.ToUInt32(windows["index"]), Convert.ToInt64(windows["entries"]), root, delegate { });
+                    using (var h = Open(v.Name.TrimEnd('\\'), Read | Write)) if (h.IsInvalid || !Native.FlushFileBuffers(h)) throw Last();
+                    Thread.Sleep(2500);
+                }
+                Native.DeleteVolumeMountPointW(root);
+                Empty(disk, seen.Number, seen.Bytes);
+            }
+            return new[] { Orders, Written };
+        }
+#endif
+
+        /// <summary>Windows gives a letter by itself in most cases; that takes a moment.</summary>
+        static void Letter(int number, long at)
+        {
+            for (int i = 0; i < 12; i++)
+            {
+                foreach (string x in Wait(number, at).Points) if (x.Length == 3) return;
+                Thread.Sleep(250);
+            }
+            Mount(Wait(number, at));
         }
 
         /// <summary>null: the card can be taken out.</summary>
@@ -765,6 +1012,7 @@ namespace Mocha
             int code = w != null ? w.NativeErrorCode : e is IOException ? e.HResult & 0xffff : 0;
             if (Array.IndexOf(new[] { 2, 6, 21, 23, 27, 31, 55, 121, 433, 483, 1117, 1167 }, code) >= 0) return "读写卡的时候出错：" + e.Message.Trim() + "。卡可能松了，或者坏了";
             if (code == 19) return "卡是写保护的，请把卡套侧面的小开关拨到解锁";
+            if (code == 112 || code == 39) return "电脑的硬盘满了。请清理一下再试";
             if (code == 5) return "没有权限写这张卡。可能是杀毒软件拦住了，请先关掉它的“U 盘保护”再试";
             return "出错了：" + e.Message.Trim();
         }

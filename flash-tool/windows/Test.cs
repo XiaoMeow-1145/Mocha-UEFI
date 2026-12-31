@@ -139,34 +139,40 @@ namespace Mocha
                 Click(All<CheckBox>(q).First());
                 Expect(yes.IsEnabled, "ticked");
                 q.Close();
-                w.Progress(true);
+                w.Progress();
                 w.Step(0, 1);
                 w.Step(3, -1);
                 Pump(.1);
                 var bar = All<ProgressBar>(w).First();
                 Expect(bar.IsIndeterminate, "a step without a per cent has a bar that moves");
                 Picture(w, at + "5-progress-moving.png");
-                w.Step(4, .37);
+                w.Step(1, .37);
                 Func<string, bool> says = delegate(string text) { return All<TextBlock>(w).Any(delegate(TextBlock t) { return t.Text.Contains(text); }); };
-                Flash.AllFiles = 58653; Flash.Files = 21701; Flash.Written = 2900000000; Flash.Taken = 0;
+                Flash.AllFiles = 58653; Flash.Files = 21701; Flash.Written = 0; Flash.Taken = 0;
                 Pump(1.2);
-                Flash.Files = 21950; Flash.Written = 2918000000;
+                Expect(!bar.IsIndeterminate && says("21,701 / 58,653 个文件") && says("卡还没有动") && !says("已写进卡"), "the files are counted while the card is not touched");
+                Picture(w, at + "5-progress-computer.png");
+                Flash.AllFiles = Flash.Files = 0; Flash.Written = 1300000000;
+                w.Step(5, .3);
+                Pump(1.2);
+                Flash.Written = 1342000000;
+                w.Step(5, .31);
                 Pump(3.2);
-                Expect(!bar.IsIndeterminate && says("21,950 / 58,653 个文件") && says("已写进卡 2.9 GB") && says("每秒 ") && says("用了 "), "files, bytes, speed and time are shown");
+                Expect(says("已写进卡 1.3 GB") && says("每秒 ") && says("这一步还要 ") && says("用了 ") && says("不要拔卡"), "bytes, speed and the time that is left are shown");
                 Picture(w, at + "5-progress.png");
                 Expect(!says("没有动静"), "nothing is said while it moves");
                 w.QuietAfter = 2;
                 Pump(4.2);
                 Expect(says("没有动静"), "when nothing moves, the window says so");
                 Picture(w, at + "5-progress-still.png");
-                Flash.Files = 22000;
+                Flash.Written = 1350000000;
                 Pump(1.2);
                 Expect(!says("没有动静"), "and takes it back when it moves again");
                 w.QuietAfter = 120;
                 Flash.Files = Flash.AllFiles = 0; Flash.Written = Flash.Taken = -1;
                 w.Finished(null, new Flash.Result { Files = 56234, Seconds = 1130 }, found[0]);
                 Picture(w, at + "6-done.png");
-                w.Finished("从卡上读回来的文件有 3 个和系统包不一样，这张卡可能是坏的，请换一张卡", null, found[0]);
+                w.Finished("从卡上读回来的东西和写进去的不一样（第 2.4 GB 附近）。这张卡可能是坏的，或者容量是假的，请换一张卡", null, found[0]);
                 Picture(w, at + "6-failed.png");
                 w.Close();
             }
@@ -352,12 +358,12 @@ namespace Mocha
                 string said = Try(at, Now(number), 16, false, delegate(int s, double part)
                 {
                     if (s != last) { Console.WriteLine("      step " + s + " at " + watch.Elapsed.TotalSeconds.ToString("F1") + " s"); watch.Start(); }
-                    if (s == 4 && part >= 0)
+                    if (s == 1 && part >= 0)
                     {
                         least = Math.Min(least, part); most = Math.Max(most, part);
                         back |= part < before;
                         before = part;
-                        if (shown.Add((int)(part * 100))) { if (last == 4) longest = Math.Max(longest, watch.Elapsed.TotalSeconds - lastChange); lastChange = watch.Elapsed.TotalSeconds; }
+                        if (shown.Add((int)(part * 100))) { if (last == 1) longest = Math.Max(longest, watch.Elapsed.TotalSeconds - lastChange); lastChange = watch.Elapsed.TotalSeconds; }
                         if ((int)(part * 10) > tenth)
                         {
                             tenth = (int)(part * 10);
@@ -367,7 +373,10 @@ namespace Mocha
                     last = s;
                 });
                 Expect(said == "written " + Count, "20,000 files: " + said);
+                long now = Flash.Orders, bytes = Flash.Written;
                 Expect(!back && least < .02 && most >= .95 && shown.Count >= 90, "the per cent goes from " + least.ToString("P1") + " to " + most.ToString("P1") + " in " + shown.Count + " steps; longest without a change " + longest.ToString("F1") + " s");
+                long[] old = Flash.OldWay(at, Now(number));
+                Expect(now * 5 < old[0], "the card is written to " + now + " times (" + bytes / 1000000 + " MB); every file straight to the card took " + old[0] + " times (" + old[1] / 1000000 + " MB)");
             }
             finally { Directory.Delete(at, true); }
         }
@@ -387,11 +396,11 @@ namespace Mocha
             int last = -1;
             long files = 0;
             var steps = new List<int>();
-            string said = Try(package, d, 16, true, delegate(int s, double p) { if (s != last) steps.Add(s); last = s; if (s == 4) files = Math.Max(files, Flash.Files); });
+            string said = Try(package, d, 16, true, delegate(int s, double p) { if (s != last) steps.Add(s); last = s; if (s == 1) files = Math.Max(files, Flash.Files); });
             Expect(said.StartsWith("written"), "written with D: " + said);
             Expect(files > 0, "Windows has reported the files one by one: " + files + ", in the package " + Flash.Sub(Flash.Package(package), "windows")["entries"]);
             Expect(Flash.Written >= Flash.EspSize, "the disk has said what it has written: " + Flash.Written);
-            Expect(steps.SequenceEqual(Enumerable.Range(0, 9)), "all steps in their order");
+            Expect(steps.SequenceEqual(Enumerable.Range(0, 8)), "all steps in their order");
             Thread.Sleep(3000);
             d = Now(number);
             Expect(d.Partitions == 4 && d.Table == new Guid((string)Flash.Sub(Flash.Package(package), "ids")["disk"]), "four partitions, and the number of the package");
@@ -402,6 +411,17 @@ namespace Mocha
             Expect(new DriveInfo(c.Points[0]).DriveFormat == "NTFS" && new DriveInfo(data.Points[0]).DriveFormat == "exFAT", "NTFS and exFAT");
             Expect(File.ReadAllBytes(c.Points[0] + @"Windows\big.bin").Length == 9000001 && new FileInfo(c.Points[0] + @"Windows\System32\中文\说明.txt").Length == 300, "files are there, also with Chinese names");
 
+            // every byte that is in use, compared by Windows itself: chkdsk finds nothing, and the package says what must be in the files
+            var check = Process.Start(new ProcessStartInfo("chkdsk.exe", c.Points[0].TrimEnd('\\')) { UseShellExecute = false, RedirectStandardOutput = true });
+            string report = check.StandardOutput.ReadToEnd();
+            check.WaitForExit();
+            Expect(check.ExitCode == 0, "chkdsk is content with C: (" + check.ExitCode + ")" + (check.ExitCode == 0 ? "" : "\n" + report));
+            Expect(Flash.Compare(Path.Combine(package, ((string)Flash.Sub(Flash.Package(package), "windows")["hashes"]).Replace('/', '\\')), c.Points[0], delegate { }) > 0, "all files on the card are those of the package");
+            File.WriteAllText(data.Points[0] + "new.txt", "D:");
+            Expect(File.ReadAllText(data.Points[0] + "new.txt") == "D:", "D: can be used");
+            Func<int> left = delegate { return Directory.GetFiles(Path.GetTempPath(), "mocha-card-image-*.vhdx").Length; };
+            Expect(left() == 0, "nothing is left in the folder for temporary files: " + left());
+
             string open = data.Points[0] + "open.txt";
             using (var f = File.Create(open))
             {
@@ -410,6 +430,14 @@ namespace Mocha
             }
             Expect(File.Exists(open) && Now(number).Partitions == 4, "and it is as it was");
 
+            string before = Copy(package, "windows.wim", delegate(byte[] x) { return x; }, false), about = Path.Combine(before, @"系统\package.json");
+            var given = Flash.Package(before);
+            Flash.Sub(given, "windows")["listing_sha256"] = "9bae54649000820555db64d6a664d418fa4cf232d86e20d41feaa736f41b9c6e";      // as v0.2.0 to v0.2.2 made it
+            File.WriteAllText(about, new JavaScriptSerializer().Serialize(given));
+            string answer;
+            try { Flash.Package(before); answer = "taken"; } catch (Stop e) { answer = e.Message; }
+            Expect(answer.Contains("旧版工具"), "a package of an older tool is not written: " + answer);
+            Directory.Delete(before, true);
             string other = Copy(package, "windows.wim", delegate(byte[] x) { x[x.Length / 2] ^= 1; return x; }, false);
             said = Try(other, d, 16, true, null);
             Expect(said.Contains("坏了") && !Flash.Emptied && Now(number).Partitions == 4, "a damaged package is noticed before the card is touched: " + said);
@@ -427,19 +455,33 @@ namespace Mocha
                 return packed ? Squeeze(y, true) : y;
             }, true);
             said = Try(other, d, 16, true, null);
-            Expect(said.Contains("请换一张卡") && Flash.Emptied, "a file that is not what it should be is noticed: " + said);
-            Thread.Sleep(1000);
-            Expect(Now(number).Partitions == 0, "and the card is empty then");
+            Expect(said.Contains("杀毒软件") && !Flash.Emptied && Now(number).Partitions == 4, "a file that is not what it should be is noticed before the card is touched: " + said);
             Directory.Delete(other, true);
 
-            said = Try(package, Now(number), 16, false, delegate(int s, double p) { if (s == 4) Flash.Stopped = true; });
+            said = Try(package, d, 16, true, delegate(int s, double p) { if (s == 1 && p > 0) Flash.Stopped = true; });
+            Expect(said == "已经停止" && !Flash.Emptied && Now(number).Partitions == 4 && left() == 0, "stopped while the card is not touched yet: " + said);
+
+            var spoiled = new HashSet<long>();
+            Flash.Spoil = delegate(long where) { return where > Flash.WindowsAt + Flash.GiB && spoiled.Add(where) && spoiled.Count <= 2; };
+            Flash.Result done = null;
+            try { done = Flash.Run(package, d, 16, true, delegate { }); } catch (Exception e) { Console.WriteLine("      " + e); }
+            Expect(done != null && done.Again == 2, "two pieces that come back wrong once are written again: " + (done == null ? -1 : done.Again));
+            Thread.Sleep(1000);
+            Flash.Spoil = delegate(long where) { return where == Flash.WindowsAt; };
+            said = Try(package, Now(number), 16, true, null);
+            Expect(said.Contains("请换一张卡") && Flash.Emptied, "a card that keeps giving something else back is refused: " + said);
+            Flash.Spoil = delegate { return false; };
+            Thread.Sleep(1000);
+            Expect(Now(number).Partitions == 0, "and the card is empty then");
+
+            said = Try(package, Now(number), 16, false, delegate(int s, double p) { if (s == 5 && p > 0) Flash.Stopped = true; });
             Expect(said == "已经停止" && Flash.Emptied, "it can be stopped: " + said);
             Thread.Sleep(1000);
             Expect(Now(number).Partitions == 0, "and the card is empty then");
 
             said = Try(package, Now(number), 16, false, null);
             Thread.Sleep(1000);
-            Expect(said.StartsWith("written") && Now(number).Partitions == 3, "written without D: " + said);
+            Expect(said.StartsWith("written") && Now(number).Partitions == 3 && left() == 0, "written without D: " + said);
         }
     }
 }

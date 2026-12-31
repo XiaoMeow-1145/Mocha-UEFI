@@ -2,6 +2,7 @@
 """Makes what the tool needs to turn an untouched Windows image, which the user has, into a system package: build/flash-tool/additions/.
 
   additions.py make      ours.bin.gz (only what this project made) and additions.json (how to put it together with the user's own files)
+  additions.py renew     put the newest timer extension into the two files that exist, and change nothing else
   additions.py check     make every variant once in memory from additions.json, and look for foreign bytes and private words in ours.bin.gz
 
 What comes out for the user is a small WIM: the list of all files of the system, and the contents of ours. All other contents stay in the user's
@@ -15,6 +16,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor
 import gzip
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -38,7 +40,7 @@ CONFIG = '/Windows/System32/config/'
 SYSTEM, DRIVERS, TEMPLATE = CONFIG + 'SYSTEM', CONFIG + 'DRIVERS', CONFIG + 'BCD-Template'
 STORE, DRV, INF = '/Windows/System32/DriverStore/FileRepository/', '/Windows/System32/drivers/', '/Windows/INF/'
 CATS = '/Windows/System32/CatRoot/{F750E6C3-38EE-11D1-85E5-00C04FC295EE}/'
-SETUP = '/Windows/Setup/Scripts'
+SETUP, TIMER = '/Windows/Setup/Scripts', '/Windows/System32/mochatmr.dll'
 TIME = 134428896000000000                                               # 2026-12-28 in Windows' count; the same for every file of ours
 FIRMWARE = {'fw_bcmdhd.bin': '0e8f4f54977e993668f1011b89d1591f26d3c817b0a0f0028e31a83ff850d574',
             'nvram.txt': '9851e35538c8f96ca5d91a0d248310f46bfbd5c786c018e749d3733cc5083335'}
@@ -151,14 +153,18 @@ def files():
     for name in ('mochasd3', 'MochaTouchVhf', 'mochawifi', 'MochaSdio', 'mochadisp', 'mochacpu'):
         out[f'{DRV}{name}.sys'] = made[name + '.sys']
     out[DRV + 'mochadisp.dat'] = bytes(4096)
-    timer = json.loads((ROOT / 'triad-r7/timer-ext-1/sign-receipt.json').read_text())
-    out['/Windows/System32/mochatmr.dll'] = build.pinned(ROOT / timer['directory'] / 'mochatmr.dll', timer['drivers']['mochatmr.dll']['sha256'])
+    out[TIMER] = timer()
     out['/MochaCpu/cputest.exe'] = build.pinned(build.BUILD / 'cpu-dvfs-1/cputest.exe', 'fea3bb5653701319')
     out['/MochaCpu/CPU-TEST.cmd'] = build.pinned(build.TRIAD / 'cpu-dvfs-1/CPU-TEST.cmd', 'c120cbbbf9f93374')
     for i in range(4):
         out[f'/MochaSd/SPEED-{i}.cmd'] = build.pinned(build.TRIAD / 'sd-card-1/SPEED.cmd', '9815573e2ed0ff99')
     out['/Mocha Control Center/Mocha Control Center.exe'] = center()
     return out
+
+
+def timer():
+    r = json.loads((ROOT / 'triad-r7/timer-ext-2/sign-receipt.json').read_text())
+    return build.pinned(ROOT / r['directory'] / 'mochatmr.dll', r['drivers']['mochatmr.dll']['sha256'])
 
 
 def center():
@@ -207,7 +213,7 @@ def variant(raw, rights, contents, folders):
     for _, n in m.walk():                                               # wimlib writes neither to NTFS, and the card that works has neither: the hint which
         n.extra, n.attributes = b'', n.attributes & ~0x800              # catalogue has the signature of a file ($CI.CATALOGHINT), and "compressed"
     mine, dll = wim.Metadata(rights), '/Windows/System32/HalExtTegra2.dll'
-    like = lambda p: mine.find({'/Windows/System32/mochatmr.dll': dll, SETUP: '/Windows/Setup', SETUP + '/SetupComplete.cmd': '/Windows/Setup/State/State.ini'}.get(p, p))
+    like = lambda p: mine.find({TIMER: dll, SETUP: '/Windows/Setup', SETUP + '/SetupComplete.cmd': '/Windows/Setup/State/State.ini'}.get(p, p))
     for f in sorted(folders, key=len):
         if m.find(f) is None:
             n = like(f)
@@ -226,7 +232,10 @@ def variant(raw, rights, contents, folders):
 
 def one(job):
     """One variant, in a process of its own: (parts of windows.wim, list for Windows, number of entries, SHA-256 of the facts of all files)"""
-    parts, listing = variant(*job)
+    return known(*variant(*job))
+
+
+def known(parts, listing):
     with tempfile.TemporaryDirectory(dir='/dev/shm', prefix='mocha-add-') as tmp:
         tools = Path(tmp) / '程序/tools'
         tools.mkdir(parents=True)
@@ -267,7 +276,7 @@ def make():
         need(recipe.make([[s, a, n] for s, a, n in pieces], {**sources, 'o': store.data}) == data, 'the boot partition does not come out')
 
     out = dict(format=3, name='Windows 10 15035（用你自己的原版映像做成，带驱动）', image=dict(arch='5', version='10.0.15035.0', edition='Enterprise', language='en-US'),
-               sources={p: dict(bytes=len(d), sha256=sha(d)) for p, d in before.items()}, firmware={n: dict(bytes=len(d), sha256=sha(d)) for n, d in firmware.items()}, variants={})
+               sources={p: dict(bytes=len(d), sha256=sha(d)) for p, d in before.items()}, firmware={n: dict(bytes=len(d), sha256=sha(d)) for n, d in firmware.items()}, variants={}, esp=None, ids=ids)
     jobs = {}
     for key, with_wlan, uac_off in (('wlan', True, False), ('wlan+uac', True, True), ('', False, False), ('uac', False, True)):
         contents = {**base, SYSTEM: system, DRIVERS: wlan if with_wlan else plain, SETUP + '/SetupComplete.cmd': (AFTER_SETUP + (UAC_OFF if uac_off else '')).replace('\n', '\r\n').encode()}
@@ -277,6 +286,11 @@ def make():
     with ProcessPoolExecutor(2) as pool:                                # two at the same time: they do not depend on each other
         done = dict(zip(jobs, pool.map(one, jobs.values())))
     say('variants are made')
+    put_down(out, done, foreign, esp, esp_pieces, store, sources)
+
+
+def put_down(out, done, foreign, esp, esp_pieces, store, sources):
+    """Both files, from the variants. foreign: SHA-1 of a content -> its pieces, for what is not only ours"""
     first = None
     for key, (parts, listing, entries, facts) in done.items():
         whole, pieces = b''.join(d for _, d in parts), []
@@ -300,12 +314,57 @@ def make():
         say(f"  {key or '(plain)'}: {entries} files and folders, {len(whole) >> 20} MiB in {len(pieces)} pieces")
     OUT.mkdir(parents=True, exist_ok=True)
     out['esp'] = dict(bytes=len(esp), sha256=sha(esp), pieces=joined(esp_pieces))
-    out['ids'] = ids
     data = bytes(store.data)
     out['ours'] = dict(file='ours.bin.gz', bytes=len(data), sha256=sha(data))
     (OUT / 'ours.bin.gz').write_bytes(gzip.compress(data, 6, mtime=0))
     (OUT / 'additions.json').write_text(json.dumps(out, ensure_ascii=False, separators=(',', ':')) + '\n')
     say('done:', len(data) >> 10, 'KiB of ours, packed', (OUT / 'ours.bin.gz').stat().st_size >> 10, 'KiB; list', (OUT / 'additions.json').stat().st_size >> 10, 'KiB')
+
+
+def cut(pieces, at, n):
+    """the pieces of a part of a file; what was ours is again without a place"""
+    out, p = [], 0
+    for source, where, size in pieces:
+        a, b = max(p, at), min(p + size, at + n)
+        if a < b:
+            out.append([None, 0, b - a] if source == 'o' else [source, where + (a - p if source != '0' else 0), b - a])
+        p += size
+    return out
+
+
+def renew():
+    """One file of ours changes, the timer extension. Everything else in the published files stays as it is, and that is checked."""
+    plan, data, new = json.loads((OUT / 'additions.json').read_text()), gzip.decompress((OUT / 'ours.bin.gz').read_bytes()), timer()
+    need(sha(data) == plan['ours']['sha256'], 'ours.bin.gz')
+    sources = {**original(list(plan['sources'])), **{n: (STOCK / n).read_bytes() for n in FIRMWARE}}
+    files, store, foreign, jobs = {**sources, 'o': data}, recipe.Store(), {}, {}
+    esp = recipe.make(plan['esp']['pieces'], files)
+    for key, v in plan['variants'].items():
+        whole, listing = (recipe.make(v[n]['pieces'], files) for n in ('windows.wim', 'files.tsv'))
+        need(sha(whole) == v['windows.wim']['sha256'] and sha(listing) == v['files.tsv']['sha256'], 'the files of before do not come out')
+        table = wim.resources(io.BytesIO(whole))
+        content = lambda r: whole[r['at']:r['at'] + r['size']]
+        m, blobs = wim.Metadata(content(table[-1])), {r['sha1']: content(r) for r in table[:-1]}
+        need(m.bytes() == content(table[-1]) and b''.join(d for _, d in wim.layout(blobs, m.bytes(), NAME, GUID)) == whole, 'taken apart and put together, it is another file')
+        for r in table[:-1]:
+            pieces = cut(v['windows.wim']['pieces'], r['at'], r['size'])
+            if any(s is not None for s, _, _ in pieces):
+                foreign[r['sha1']] = pieces
+        old = m.find(TIMER).sha1
+        need(old not in foreign and sum(n.sha1 == old for _, n in m.walk()) == 1 and old != sha1(new), 'the timer extension is not a file of its own, or it is the newest already')
+        before = {p: f for p, f in wim.described(m).items()}
+        m.put(TIMER, sha1(new), None, None, TIME)
+        after = wim.described(m)
+        need([p for p in after if after[p] != before.get(p)] == [TIMER] and len(after) == len(before), 'more than one file changed')
+        rows = [line.split('\t', 2) for line in listing.decode('utf-8').splitlines()]
+        rows = sorted((sha1(new).hex(), len(new), p) if p == TIMER else (h, int(n), p) for h, n, p in rows)
+        need(sum(p == TIMER for _, _, p in rows) == 1, 'list')
+        jobs[key] = wim.layout({sha1(new) if h == old else h: new if h == old else d for h, d in blobs.items()}, m.bytes(), NAME, GUID), ''.join(f'{h}\t{n}\t{p}\n' for h, n, p in rows).encode()
+    with ProcessPoolExecutor(2) as pool:
+        done = dict(zip(jobs, pool.map(known, *zip(*jobs.values()))))
+    need(all(done[k][2] == plan['variants'][k]['entries'] for k in done), 'number of files')
+    esp_pieces = recipe.finish(esp, cut(plan['esp']['pieces'], 0, len(esp)), store)
+    put_down({**plan, 'variants': {}}, done, foreign, esp, esp_pieces, store, sources)
 
 
 def check():
@@ -365,9 +424,9 @@ def joined(pieces):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    cli.add_argument('what', choices=('make', 'check'))
+    cli.add_argument('what', choices=('make', 'renew', 'check'))
     a = cli.parse_args()
-    dict(make=make, check=check)[a.what]()
+    dict(make=make, renew=renew, check=check)[a.what]()
 
 
 if __name__ == '__main__':

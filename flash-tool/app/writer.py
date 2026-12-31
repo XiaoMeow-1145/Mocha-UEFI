@@ -136,6 +136,13 @@ def table(ids, parts, data_id):
 
 
 # ---- the package ----------------------------------------------------------------------------------------
+# What v0.2.0 to v0.2.2 made (listing_sha256 of the four kinds): their timer extension stops Windows at every start with a blue screen (../triad-r7/timer-ext-2)
+BROKEN = {'9bae54649000820555db64d6a664d418fa4cf232d86e20d41feaa736f41b9c6e',
+          '7252ebaae00f63c7c4ceffa97aa1fc16621d64bade1080132dfde904e230d4a1',
+          '93baa35ecfa2ad55b7a79b04b5ef211f77f55d8609a258efb4f5799ccce8a8cf',
+          'f75a8b8da4dcb0f90faba21f22dc36a61e4df7d292a84e69a15d78d96f4171fc'}
+
+
 def package(folder):
     folder = Path(folder)
     try:
@@ -143,6 +150,7 @@ def package(folder):
     except (OSError, ValueError):
         raise Stop('系统包不完整：找不到 系统/package.json。请重新复制整个刷机包')
     need(p.get('format') in (2, 3), '这个系统包是给别的版本的工具用的')
+    need(p.get('windows', {}).get('listing_sha256') not in BROKEN, '这个系统包是旧版工具做的，刷进去一开机就会蓝屏。请删掉“系统”文件夹，再打开这个工具重新做一次')
     return p
 
 

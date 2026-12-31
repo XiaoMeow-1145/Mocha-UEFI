@@ -24,7 +24,9 @@ BINARY = {'control-center/assets/app.ico': 'control-center/assets/app.ico',     
           # what the flash tool needs to make a system package (flash-tool/additions.py check looks for foreign bytes and private words in it) ...
           'flash-tool/made/additions.json': 'build/flash-tool/additions/additions.json', 'flash-tool/made/ours.bin.gz': 'build/flash-tool/additions/ours.bin.gz',
           # ... and the boot firmware, U-Boot with the sources that are in this repository (triad-r7/wifi-desk4, boot-logo-2, touch-any-1)
-          'flash-tool/made/boot.img': 'build/windows-triad-r7/tf-ap-desk4-touch-any-1/mocha-tf-ap-desk4-touch-any-1.img'}
+          'flash-tool/made/boot.img': 'build/windows-triad-r7/tf-ap-desk4-touch-any-1/mocha-tf-ap-desk4-touch-any-1.img',
+          # ... and the timer extension of triad-r7/timer-ext-2 once more, for the patch of cards that were written before
+          'flash-tool/made/mochatmr.dll': 'build/windows-triad-r7/timer-ext-2-release/mochatmr.dll'}
 NOT_FOLDERS = {'.deps', 'build', '.build', '刷机包', '__pycache__', '.claude', '.hidden', 'media', 'stage', 'configs',
                '驱动', '软件', '系统', '测试', '说明', 'UEFI'}      # the last six: links that 整理.py makes
 NOT_FILES = {r'HANDOFF.*|CURRENT\.md|CLEANUP.*|看这里\.md|EXPERIMENT-HOLDS\.md|PASSIVE-FIELD\.md': 'working notes',

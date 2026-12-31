@@ -18,8 +18,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("小米平板 1 刷系统工具")]
 [assembly: AssemblyProduct("小米平板 1 刷系统工具")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace Mocha
 {
@@ -275,7 +275,7 @@ namespace Mocha
         {
             string from = image, chip = firmware;
             bool off = noUac.IsChecked == true;
-            Progress(Make.Steps, false);
+            Progress(Make.Steps);
             Begin("制作 " + Path.GetFileName(from) + (chip == null ? "，没有 WiFi" : "，有 WiFi") + (off ? "，关用户账户控制" : ""));
             double seconds = 0;
             Work(delegate(Action<int, double> say) { seconds = Make.Run(folder, from, chip, off, say); }, delegate(string error) { Made(error, seconds, chip != null); });
@@ -512,14 +512,16 @@ namespace Mocha
         Stopwatch since, still;
         readonly Queue<double[]> samples = new Queue<double[]>();
         long moves, before, stepTaken;
+        double stepAt;
         int minutes;
         bool quiet;
         public double QuietAfter = 120;                                                 // seconds without any sign until the window says so
-        const string Careful = "不要拔卡，不要关电脑。";
+        const string Careful = "不要拔卡，不要关电脑。", NotYet = "这一步只用电脑的硬盘，卡还没有动。先做好再写，比一个一个文件写进卡快得多。";
+        string Hint { get { return at >= Flash.FirstOnCard ? Careful : NotYet; } }
 
-        public void Progress(bool data) { Progress(Flash.Steps, !data); }
+        public void Progress() { Progress(Flash.Steps); }
 
-        public void Progress(string[] what, bool noData)
+        public void Progress(string[] what)
         {
             names = what;
             doing = Say("正在开始", 26, "Text", true);
@@ -528,7 +530,7 @@ namespace Mocha
             percent.HorizontalAlignment = HorizontalAlignment.Center;
             bar = new ProgressBar { Maximum = 1 };
             AutomationProperties.SetName(bar, "进度");
-            hint = Say(WritesCard ? Careful : "原来的映像不会被改动。", 14, "Dim");
+            hint = Say(WritesCard ? NotYet : "原来的映像不会被改动。", 14, "Dim");
             life = Say("", 14, "Text");
             life.HorizontalAlignment = HorizontalAlignment.Center;
             life.TextAlignment = TextAlignment.Center;
@@ -539,7 +541,6 @@ namespace Mocha
             {
                 var r = Row(new Border { Width = 22, Child = Glyph("wait", 15, "Dim") }, Say(names[i], 14, "Dim"), 12);
                 r.Margin = new Thickness(0, 7, 0, 0);
-                if (i == 5 && noData) r.Visibility = Visibility.Collapsed;
                 steps.Add(r);
                 rows.Children.Add(r);
             }
@@ -565,11 +566,11 @@ namespace Mocha
         void Alive()
         {
             long files = Math.Min(Flash.Files, Flash.AllFiles), all = Flash.AllFiles, written = Flash.Written, taken = Flash.Taken;
-            bool reads = at == 7;                                                       // then what comes back from the card counts
+            bool reads = at == Flash.ReadsBack;                                         // then what comes back from the card counts
             double s = since.Elapsed.TotalSeconds, speed = 0;
             var text = new List<string>();
             if (all > 0) text.Add(files.ToString("N0") + " / " + all.ToString("N0") + " 个文件");
-            if (WritesCard && at > 0 && written >= 0)
+            if (WritesCard && at >= Flash.FirstOnCard && written >= 0)
             {
                 long now = reads ? taken - stepTaken : written;
                 if (samples.Count > 0 && now < samples.Peek()[1]) samples.Clear();       // another step counts something else
@@ -580,14 +581,17 @@ namespace Mocha
                 text.Add((reads ? "已读回 " : "已写进卡 ") + Size(now));
                 if (speed > 0) text.Add("每秒 " + (speed / 1e6).ToString(speed < 1e7 ? "F1" : "F0") + " MB");
             }
+            if (WritesCard && (at == Flash.Writes || reads) && bar.Value > .02 && bar.Value < 1)      // these two go evenly, so the rest can be told
+                text.Add("这一步还要 " + Time(Math.Ceiling((s - stepAt) * (1 - bar.Value) / bar.Value / 5) * 5));
             text.Add("用了 " + Time(s));
             life.Text = string.Join("  ·  ", text.ToArray());
 
             long sum = moves + files + Math.Max(0, written) + Math.Max(0, taken);
             if (sum != before) { before = sum; still.Restart(); }
             bool stands = WritesCard && still.Elapsed.TotalSeconds >= QuietAfter;
-            if (stands) hint.Text = "已经 " + Time(still.Elapsed.TotalSeconds) + "没有动静了。慢卡偶尔会这样，可以再等几分钟。一直不动的话，请点“停止”，换一个读卡器或者一张卡再试；杀毒软件的“U 盘保护”也可能拦住了它。";
-            else if (quiet) hint.Text = Careful;
+            if (stands) hint.Text = "已经 " + Time(still.Elapsed.TotalSeconds) + "没有动静了。" + (at >= Flash.FirstOnCard ? "慢卡偶尔会这样，可以再等几分钟。一直不动的话，请点“停止”，换一个读卡器或者一张卡再试；杀毒软件的“U 盘保护”也可能拦住了它。"
+                                                 : "可能是电脑的硬盘很忙，或者杀毒软件正在检查新文件。可以再等几分钟；一直不动的话，请点“停止”，先关掉杀毒软件的实时防护再试。");
+            else if (quiet) hint.Text = Hint;
             if (stands != quiet) Flash.Log(stands ? "nothing moves" : "it moves again");
             quiet = stands;
             if ((int)(s / 60) > minutes)
@@ -604,6 +608,7 @@ namespace Mocha
             {
                 samples.Clear();
                 stepTaken = Math.Max(0, Flash.Taken);
+                stepAt = since.Elapsed.TotalSeconds;
                 for (int i = 0; i < steps.Count; i++)
                 {
                     string colour = i < n ? "Green" : i == n ? "Accent" : "Dim";
@@ -617,7 +622,7 @@ namespace Mocha
             bar.IsIndeterminate = part < 0;                                             // moves to and fro: an empty bar looks as if it had stopped
             bar.Value = Math.Max(0, part);
             percent.Text = part < 0 ? "…" : Math.Floor(part * 100) + "%";
-            if (WritesCard) hint.Text = part >= 1 ? "正在收尾，可能要几分钟。" + Careful : Careful;
+            if (WritesCard) hint.Text = part >= 1 ? "正在收尾，可能要几分钟。" + (at >= Flash.FirstOnCard ? Careful : "") : Hint;
         }
 
         void Begin(string about)
@@ -647,7 +652,7 @@ namespace Mocha
 
         void Start(Disk c, int cGiB, bool data)
         {
-            Progress(data);
+            Progress();
             Begin(c.Model + " " + c.Bytes + " " + c.Bus + "，C " + cGiB + (data ? "，有 D 盘" : "，没有 D 盘"));
             Flash.Result done = null;
             Work(delegate(Action<int, double> say) { done = Flash.Run(folder, c, cGiB, data, say); }, delegate(string error) { Finished(error, done, c); });
@@ -683,7 +688,7 @@ namespace Mocha
 
         void AskStop()
         {
-            Question("要停止吗？", Say(!WritesCard ? "做到一半的东西会删掉，以后可以重新做。" : at > 0 ? "停止以后，这张卡会是空的，要重新写一次才能用。" : "现在停止，卡里的东西还没有动。"), null, "继续", "停止", delegate
+            Question("要停止吗？", Say(!WritesCard ? "做到一半的东西会删掉，以后可以重新做。" : at >= Flash.FirstOnCard ? "停止以后，这张卡会是空的，要重新写一次才能用。" : "现在停止，卡里的东西还没有动。"), null, "继续", "停止", delegate
             {
                 if (work == null) return;
                 Flash.Stopped = true;
@@ -716,7 +721,8 @@ namespace Mocha
             }
             else
             {
-                all.Add(Sign("good", "Green", "写好了", "用了 " + Math.Max(1, Math.Round(done.Seconds / 60)) + " 分钟。" + done.Files + " 个文件已经从卡上读回来，全部一致。"));
+                all.Add(Sign("good", "Green", "写好了", "用了 " + Math.Max(1, Math.Round(done.Seconds / 60)) + " 分钟。" + done.Files + " 个文件都已写进卡，又从卡上全部读回来核对过，一致。"
+                             + (done.Again > 0 ? "\n\n有 " + done.Again + " 处第一次没有写对，重写以后才对。这张卡或者读卡器可能不太可靠，用着出问题就换一张。" : "")));
                 all.Add(Say("接下来", 16, "Text", true));
                 var rows = new List<UIElement>();
                 foreach (var n in ListFor("next"))

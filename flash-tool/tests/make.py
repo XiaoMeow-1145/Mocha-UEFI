@@ -117,7 +117,23 @@ def damaged_package(folder):
         path.write_bytes(old)
 
 
-TESTS = [plain, everything, twice, images, firmware, damaged_tool, stopped, damaged_package]
+def old_package(folder):
+    """What the versions before made stops Windows at every start: it must not get onto a card again."""
+    run(folder)
+    path = folder / '系统/package.json'
+    good = json.loads(path.read_text())
+    for listing in sorted(w.BROKEN):
+        path.write_text(json.dumps({**good, 'windows': {**good['windows'], 'listing_sha256': listing}}))
+        try:
+            w.package(folder)
+            raise AssertionError('an old package is taken')
+        except w.Stop as e:
+            expect('旧版工具' in str(e), str(e))
+    path.write_text(json.dumps(good))
+    w.package(folder)
+
+
+TESTS = [plain, everything, twice, images, firmware, damaged_tool, stopped, damaged_package, old_package]
 
 
 def main():
