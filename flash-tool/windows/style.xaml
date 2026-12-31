@@ -48,7 +48,14 @@
   <Style TargetType="ProgressBar">
     <Setter Property="Height" Value="8"/>
     <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ProgressBar">
-      <Grid><Border x:Name="PART_Track" CornerRadius="4" Background="{DynamicResource Soft}"/><Border x:Name="PART_Indicator" CornerRadius="4" HorizontalAlignment="Left" Background="{DynamicResource Accent}"/></Grid>
+      <Grid><Border x:Name="PART_Track" CornerRadius="4" Background="{DynamicResource Soft}"/><Border x:Name="PART_Indicator" CornerRadius="4" HorizontalAlignment="Left" Background="{DynamicResource Accent}"/>
+        <Border x:Name="Moving" CornerRadius="4" Background="{DynamicResource Accent}" Visibility="Collapsed" RenderTransformOrigin="0,0.5"><Border.RenderTransform><ScaleTransform ScaleX="0.25"/></Border.RenderTransform></Border></Grid>
+      <ControlTemplate.Triggers><Trigger Property="IsIndeterminate" Value="True">
+        <Setter TargetName="PART_Indicator" Property="Visibility" Value="Collapsed"/><Setter TargetName="Moving" Property="Visibility" Value="Visible"/>
+        <Trigger.EnterActions><BeginStoryboard x:Name="Move"><Storyboard RepeatBehavior="Forever" AutoReverse="True">
+          <PointAnimation Storyboard.TargetName="Moving" Storyboard.TargetProperty="RenderTransformOrigin" From="0,0.5" To="1,0.5" Duration="0:0:1.4"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+        <Trigger.ExitActions><StopStoryboard BeginStoryboardName="Move"/></Trigger.ExitActions>
+      </Trigger></ControlTemplate.Triggers>
     </ControlTemplate></Setter.Value></Setter>
   </Style>
   <Style TargetType="ScrollBar">

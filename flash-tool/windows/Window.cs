@@ -18,8 +18,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("小米平板 1 刷系统工具")]
 [assembly: AssemblyProduct("小米平板 1 刷系统工具")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 
 namespace Mocha
 {
@@ -285,9 +285,9 @@ namespace Mocha
         {
             if (error == null)
                 try { package = Flash.Package(folder); } catch (Stop e) { error = e.Message; }
+            KeepLog();
             if (error != null)
             {
-                KeepLog();
                 Show("结果", Sign("cross", "Red", "没有做成", error), Press("回去重选", "Main", Making), null);
             }
             else
@@ -498,14 +498,24 @@ namespace Mocha
         void Ask() { Confirm().ShowDialog(); }
 
         // ---- 5: writing ---------------------------------------------------------------------------------
-        readonly List<string> log = new List<string>();
-        TextBlock doing, percent, hint;
+        readonly object log = new object();
+        StreamWriter record;                                                            // written from the first line on: also what hangs or is closed half-way leaves something to look at
+        string recordAt;
+        TextBlock doing, percent, hint, life, note;
         ProgressBar bar;
         Button stop;
         List<Grid> steps;
         int at;
         string[] names;
         bool WritesCard { get { return names == Flash.Steps; } }
+        // signs of life
+        Stopwatch since, still;
+        readonly Queue<double[]> samples = new Queue<double[]>();
+        long moves, before, stepTaken;
+        int minutes;
+        bool quiet;
+        public double QuietAfter = 120;                                                 // seconds without any sign until the window says so
+        const string Careful = "不要拔卡，不要关电脑。";
 
         public void Progress(bool data) { Progress(Flash.Steps, !data); }
 
@@ -518,7 +528,11 @@ namespace Mocha
             percent.HorizontalAlignment = HorizontalAlignment.Center;
             bar = new ProgressBar { Maximum = 1 };
             AutomationProperties.SetName(bar, "进度");
-            hint = Say(WritesCard ? "不要拔卡，不要关电脑。" : "原来的映像不会被改动。", 14, "Dim");
+            hint = Say(WritesCard ? Careful : "原来的映像不会被改动。", 14, "Dim");
+            life = Say("", 14, "Text");
+            life.HorizontalAlignment = HorizontalAlignment.Center;
+            life.TextAlignment = TextAlignment.Center;
+            note = Say("", 12.5, "Dim");
             steps = new List<Grid>();
             var rows = new StackPanel { Margin = new Thickness(18, 8, 18, 14) };
             for (int i = 0; i < names.Length; i++)
@@ -533,13 +547,63 @@ namespace Mocha
             ((Border)((StackPanel)frame.Child).Children[0]).Padding = new Thickness(0);
             at = -1;
             stop = Press("停止", "Quiet", AskStop);
-            Show(WritesCard ? "正在写卡" : "正在制作", Stack(14, doing, percent, bar, hint, frame), stop, null);
+            Show(WritesCard ? "正在写卡" : "正在制作", Stack(14, doing, percent, bar, life, hint, frame, note), stop, null);
+            since = Stopwatch.StartNew();
+            still = Stopwatch.StartNew();
+            samples.Clear();
+            moves = before = stepTaken = 0;
+            minutes = 0;
+            quiet = false;
+            timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };         // Show() of the next page stops it
+            timer.Tick += delegate { Alive(); };
+            timer.Start();
+        }
+
+        static string Time(double s) { return s < 60 ? (int)s + " 秒" : s < 3600 ? (int)s / 60 + " 分 " + (int)s % 60 + " 秒" : (int)s / 3600 + " 小时 " + (int)s / 60 % 60 + " 分"; }
+
+        /// <summary>Once a second: what has really been done, also while there is no per cent, and whether anything moves at all.</summary>
+        void Alive()
+        {
+            long files = Math.Min(Flash.Files, Flash.AllFiles), all = Flash.AllFiles, written = Flash.Written, taken = Flash.Taken;
+            bool reads = at == 7;                                                       // then what comes back from the card counts
+            double s = since.Elapsed.TotalSeconds, speed = 0;
+            var text = new List<string>();
+            if (all > 0) text.Add(files.ToString("N0") + " / " + all.ToString("N0") + " 个文件");
+            if (WritesCard && at > 0 && written >= 0)
+            {
+                long now = reads ? taken - stepTaken : written;
+                if (samples.Count > 0 && now < samples.Peek()[1]) samples.Clear();       // another step counts something else
+                samples.Enqueue(new[] { s, (double)now });
+                while (samples.Count > 11) samples.Dequeue();
+                double[] first = samples.Peek();
+                if (s - first[0] > 2) speed = (now - first[1]) / (s - first[0]);
+                text.Add((reads ? "已读回 " : "已写进卡 ") + Size(now));
+                if (speed > 0) text.Add("每秒 " + (speed / 1e6).ToString(speed < 1e7 ? "F1" : "F0") + " MB");
+            }
+            text.Add("用了 " + Time(s));
+            life.Text = string.Join("  ·  ", text.ToArray());
+
+            long sum = moves + files + Math.Max(0, written) + Math.Max(0, taken);
+            if (sum != before) { before = sum; still.Restart(); }
+            bool stands = WritesCard && still.Elapsed.TotalSeconds >= QuietAfter;
+            if (stands) hint.Text = "已经 " + Time(still.Elapsed.TotalSeconds) + "没有动静了。慢卡偶尔会这样，可以再等几分钟。一直不动的话，请点“停止”，换一个读卡器或者一张卡再试；杀毒软件的“U 盘保护”也可能拦住了它。";
+            else if (quiet) hint.Text = Careful;
+            if (stands != quiet) Flash.Log(stands ? "nothing moves" : "it moves again");
+            quiet = stands;
+            if ((int)(s / 60) > minutes)
+            {
+                minutes = (int)(s / 60);
+                Flash.Log(string.Format("  {0} min, step {1}: files {2}/{3}, written {4} MB, read {5} MB", minutes, at, Flash.Files, all, written < 0 ? -1 : written / 1000000, taken < 0 ? -1 : taken / 1000000));
+            }
         }
 
         public void Step(int n, double part)
         {
+            moves++;
             if (n != at)
             {
+                samples.Clear();
+                stepTaken = Math.Max(0, Flash.Taken);
                 for (int i = 0; i < steps.Count; i++)
                 {
                     string colour = i < n ? "Green" : i == n ? "Accent" : "Dim";
@@ -550,17 +614,35 @@ namespace Mocha
                 at = n;
                 doing.Text = names[n];
             }
-            bar.IsIndeterminate = !WritesCard && part < 0;
+            bar.IsIndeterminate = part < 0;                                             // moves to and fro: an empty bar looks as if it had stopped
             bar.Value = Math.Max(0, part);
             percent.Text = part < 0 ? "…" : Math.Floor(part * 100) + "%";
-            if (WritesCard) hint.Text = part >= 1 ? "正在收尾，可能要几分钟。不要拔卡，不要关电脑。" : "不要拔卡，不要关电脑。";
+            if (WritesCard) hint.Text = part >= 1 ? "正在收尾，可能要几分钟。" + Careful : Careful;
         }
 
         void Begin(string about)
         {
-            log.Clear();
-            log.Add(DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " " + about + "，Windows " + Environment.OSVersion.Version);
-            Flash.Log = delegate(string s) { lock (log) log.Add(DateTime.Now.ToString("HH:mm:ss ") + s); };
+            KeepLog();
+            recordAt = null;
+            foreach (string d in new[] { Path.Combine(folder, "日志"), Path.GetTempPath() })
+                try
+                {
+                    Directory.CreateDirectory(d);
+                    string path = Path.Combine(d, "刷卡记录-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss") + ".txt");
+                    record = new StreamWriter(new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Read), new UTF8Encoding(true)) { AutoFlush = true };
+                    recordAt = path;
+                    break;
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            Flash.Log = delegate(string s)
+            {
+                lock (log)
+                    try { if (record != null) record.WriteLine(DateTime.Now.ToString("HH:mm:ss ") + s); }
+                    catch (IOException) { record = null; }                              // no room: the work itself is more important
+            };
+            Flash.Log(DateTime.Now.ToString("yyyy-MM-dd") + " " + about + "，Windows " + Environment.OSVersion.Version + "，工具 " + Assembly.GetExecutingAssembly().GetName().Version.ToString(3));
+            note.Text = recordAt == null ? "" : "记录：" + recordAt;
         }
 
         void Start(Disk c, int cGiB, bool data)
@@ -613,17 +695,13 @@ namespace Mocha
         // ---- 6: the end ---------------------------------------------------------------------------------
         string KeepLog()
         {
-            foreach (string d in new[] { Path.Combine(folder, "日志"), Path.GetTempPath() })
-                try
-                {
-                    Directory.CreateDirectory(d);
-                    string path = Path.Combine(d, "刷卡记录-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss") + ".txt");
-                    lock (log) File.WriteAllLines(path, log.ToArray(), new UTF8Encoding(true));
-                    return path;
-                }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
-            return null;
+            lock (log)
+            {
+                if (record != null)
+                    try { record.Dispose(); } catch (IOException) { }
+                record = null;
+            }
+            return recordAt;
         }
 
         public void Finished(string error, Flash.Result done, Disk c)
