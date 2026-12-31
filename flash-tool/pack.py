@@ -35,7 +35,7 @@ READ_ME = """小米平板 1 刷系统工具
      这里没有它，也不能告诉你去哪里下载：它是微软的，没有正式公开过。选错了没关系，工具会马上说哪里不对。
   2. 想要 WiFi，再准备小米官方系统 V9.2.4.0.KXFCNEK 的完整包（zip）。没有也能做，只是没有 WiFi。
   3. 打开工具，选好映像，点“开始制作”。要空出大约 2 GB 的地方，几分钟就好。
-  4. 照着提示写进内存卡。会清空整张卡，请先备份。卡至少 16 GB，建议 64 GB。
+  4. 照着提示写进内存卡。会清空整张卡，请先备份。卡至少 16 GB，建议 64 GB。{room}
   5. 从电脑启动平板：
        拔掉平板的线，关机；按住音量减和电源键，进到 fastboot 画面；用数据线连上电脑，运行
        fastboot boot 平板固件/带无线-从电脑临时启动.img
@@ -99,6 +99,7 @@ PATCH = """小米平板 1 蓝屏补丁
   * 停在“Card did not respond to voltage select”是另一个问题，这个补丁不管它。请拔掉线、完全关机等 10 秒以上，
     把卡擦一下重新插紧，再按音量减和电源键进 fastboot。
 """
+ROOM = {'linux': '', 'windows': '\n     工具会先在电脑上把系统做好，再写进卡，所以电脑上要另外空出大约 5 GB，写完自动删掉。\n     中途失败的话，请把工具旁边“日志”文件夹里最新的文件发到项目网页的 Issues，不然看不出是哪里的问题。'}
 OPEN = {'linux': '  右键点“刷系统”→“作为程序运行”。写卡的时候会问这台电脑的密码。\n  Ubuntu 24.04 上要先装：python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 ntfs-3g wimtools pkexec',
         'windows': '  双击“刷系统.exe”，在弹出的窗口里点“是”。需要 64 位的 Windows 10（1703）或更新的版本。\n  程序没有数字签名，Windows 可能会提醒“未知发布者”。'}
 
@@ -133,7 +134,7 @@ def main():
     kind, out = sys.argv[1], Path(sys.argv[2])
     if kind == 'patch':
         return pack(out, '小米平板1蓝屏补丁', patch())
-    files = {'先看这里.txt': (READ_ME.format(open=OPEN[kind]).replace('\n', '\r\n').encode('utf-8-sig'), 0o644)}
+    files = {'先看这里.txt': (READ_ME.format(open=OPEN[kind], room=ROOM[kind]).replace('\n', '\r\n').encode('utf-8-sig'), 0o644)}
     if kind == 'linux':
         files['刷系统'] = ((HERE / '刷系统').read_bytes(), 0o755)
         for n in ('刷系统.py', 'maker.py', 'writer.py', 'words.json'):

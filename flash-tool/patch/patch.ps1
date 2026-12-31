@@ -13,7 +13,10 @@ function End($code, $text, $colour) {
     if (-not $Yes) { Read-Host '按回车键关闭' | Out-Null }
     exit $code
 }
-function Hash($file) { (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Hash($file) {
+    $sha = [Security.Cryptography.SHA256]::Create()                 # Get-FileHash is not there on every computer
+    -join ($sha.ComputeHash([IO.File]::ReadAllBytes($file)) | ForEach-Object { $_.ToString('x2') })
+}
 
 $me = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 if (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -33,7 +36,8 @@ try {
     else { $places = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.Name.Substring(0, 2) -ne $env:SystemDrive } | ForEach-Object { $_.Name }) }
     $found = @($places | Where-Object { Test-Path -LiteralPath (Join-Path $_ "Windows\System32\$name") })
     if ($found.Count -eq 0) {
-        End 1 "没有找到用刷系统工具刷过的卡，什么都没有改。`n  1. 平板先完全关机，再把卡拔下来，用读卡器插到这台电脑上。`n  2. 卡上最大的那个分区要有盘符。没有的话，在“磁盘管理”里给它加一个，再试一次。" 'Yellow'
+        End 1 ('没有找到用刷系统工具刷过的卡，什么都没有改。', '  1. 平板先完全关机，再把卡拔下来，用读卡器插到这台电脑上。',
+               '  2. 卡上最大的那个分区要有盘符。没有的话，在“磁盘管理”里给它加一个，再试一次。' -join "`n") 'Yellow'
     }
 
     $done = 0; $already = 0

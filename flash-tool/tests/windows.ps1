@@ -32,6 +32,7 @@ $seen = $LASTEXITCODE
 
 # The patch for cards that were written before, on a virtual disk of its own: a file that not even an administrator may change, as on a card
 $env:PYTHONUTF8 = '1'
+[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false         # what the patch says is compared below
 $here2 = Join-Path $env:TEMP 'mocha patch 补丁'
 python -B (Join-Path $here '..\pack.py') patch "$env:TEMP\mocha-patch.zip"
 if ($LASTEXITCODE) { throw 'pack.py patch' }
@@ -74,7 +75,9 @@ try {
     Expect (@(Get-ChildItem $folder -Force).Count -eq 1) 'nothing else is there'
     Expect ((& $run @('-Root', "${free}:\", '-Broken', $was)) -eq 0 -and (Hash $file) -eq (Hash $dll)) 'a second time changes nothing'
     Lay $old
-    Expect ((& $run @('-Root', "${env:SystemDrive}\", '-Broken', $was)) -eq 1 -and (Hash $file) -eq $was) 'a drive without our system'
+    $said = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $patch -Yes -Root "${env:SystemDrive}\" -Broken $was | Out-String)
+    Write-Host $said
+    Expect ($LASTEXITCODE -eq 1 -and (Hash $file) -eq $was -and $said -notmatch '出错' -and $said -match '没有找到') 'a drive without our system'
     # the way of a user: the file to click on, with the keys in a file. The made-up file is not the one of v0.2.2, so nothing may change.
     [IO.File]::WriteAllText("$env:TEMP\mocha-keys.txt", "y`r`n`r`n`r`n")
     $cmd = @(Get-ChildItem (Split-Path $patch) -Filter *.cmd)[0].FullName
