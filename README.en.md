@@ -58,7 +58,7 @@ The firmware is based on [U-Boot](https://www.u-boot.org/) and runs after Xiaomi
 
 ## Download
 
-The [release page](https://github.com/H2Omeow/Mocha-UEFI/releases) has the **flash tool** for Windows (10 version 1703 or later, 64-bit) and Linux. It makes a system for the tablet out of your own Windows image, writes it to a memory card and reads every file back. Its window is in Chinese.
+The [release page](https://github.com/XiaoMeow-1145/Mocha-UEFI/releases) has the **flash tool** for Windows (10 version 1703 or later, 64-bit) and Linux. It makes a system for the tablet out of your own Windows image, writes it to a memory card and reads every file back. Its window is in Chinese.
 
 > [!WARNING]
 > **A system made this way has not been started on a tablet yet.** The drivers in it have all been used on the author's tablet, but not this whole set on top of an untouched image. Try it with an empty card, and please report what happens.

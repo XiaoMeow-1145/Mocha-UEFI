@@ -62,7 +62,7 @@ flowchart LR
 
 ## 下载和使用
 
-到 [发布页面](https://github.com/H2Omeow/Mocha-UEFI/releases) 下载**刷系统工具**。它用你自己的 Windows 映像做出平板能用的系统，写进内存卡，再逐个文件读回来核对。
+到 [发布页面](https://github.com/XiaoMeow-1145/Mocha-UEFI/releases) 下载**刷系统工具**。它用你自己的 Windows 映像做出平板能用的系统，写进内存卡，再逐个文件读回来核对。
 
 ![刷系统工具的界面](docs/images/flash-tool.png)
 
