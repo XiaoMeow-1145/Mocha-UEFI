@@ -83,7 +83,7 @@ try {
     $cmd = @(Get-ChildItem (Split-Path $patch) -Filter *.cmd)[0].FullName
     $p = Start-Process cmd.exe -ArgumentList '/c', "`"`"$cmd`"`"" -RedirectStandardInput "$env:TEMP\mocha-keys.txt" -RedirectStandardOutput "$env:TEMP\mocha-said.txt" -NoNewWindow -PassThru
     $null = $p.Handle
-    Expect ($p.WaitForExit(60000) -and $p.ExitCode -eq 1 -and (Hash $file) -eq $was) 'the file to click on starts it'
+    Expect ($p.WaitForExit(60000) -and $p.ExitCode -eq 1 -and (Hash $file) -eq $was) "the file to click on starts it ($($p.ExitCode))"
     $said = [IO.File]::ReadAllText("$env:TEMP\mocha-said.txt")
     Write-Host $said
     Expect ($said.Contains("${free}:\") -and $said.Contains('没有动它')) 'and it speaks Chinese'
