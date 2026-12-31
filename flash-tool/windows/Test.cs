@@ -410,6 +410,14 @@ namespace Mocha
             }
             Expect(File.Exists(open) && Now(number).Partitions == 4, "and it is as it was");
 
+            string before = Copy(package, "windows.wim", delegate(byte[] x) { return x; }, false), about = Path.Combine(before, @"系统\package.json");
+            var given = Flash.Package(before);
+            Flash.Sub(given, "windows")["listing_sha256"] = "9bae54649000820555db64d6a664d418fa4cf232d86e20d41feaa736f41b9c6e";      // as v0.2.0 to v0.2.2 made it
+            File.WriteAllText(about, new JavaScriptSerializer().Serialize(given));
+            string answer;
+            try { Flash.Package(before); answer = "taken"; } catch (Stop e) { answer = e.Message; }
+            Expect(answer.Contains("旧版工具"), "a package of an older tool is not written: " + answer);
+            Directory.Delete(before, true);
             string other = Copy(package, "windows.wim", delegate(byte[] x) { x[x.Length / 2] ^= 1; return x; }, false);
             said = Try(other, d, 16, true, null);
             Expect(said.Contains("坏了") && !Flash.Emptied && Now(number).Partitions == 4, "a damaged package is noticed before the card is touched: " + said);

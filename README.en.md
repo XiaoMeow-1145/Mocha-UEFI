@@ -58,10 +58,12 @@ The firmware is based on [U-Boot](https://www.u-boot.org/) and runs after Xiaomi
 
 ## Download
 
-The [release page](https://github.com/H2Omeow/Mocha-UEFI/releases) has the **flash tool** for Windows (10 version 1703 or later, 64-bit) and Linux. It makes a system for the tablet out of your own Windows image, writes it to a memory card and reads every file back. Its window is in Chinese.
+The [release page](https://github.com/XiaoMeow-1145/Mocha-UEFI/releases) has the **flash tool** for Windows (10 version 1703 or later, 64-bit) and Linux. It makes a system for the tablet out of your own Windows image, writes it to a memory card and reads every file back. Its window is in Chinese.
 
 > [!WARNING]
-> **A system made this way has not been started on a tablet yet.** The drivers in it have all been used on the author's tablet, but not this whole set on top of an untouched image. Try it with an empty card, and please report what happens.
+> **Use v0.2.3 or later.** Cards written with v0.2.2 or earlier stop with a blue screen at every start (`SYSTEM_THREAD_EXCEPTION_NOT_HANDLED`, first parameter `0xC0000094`). The size of the card has nothing to do with it. Such a card need not be written again: `mocha-bluescreen-patch.zip` on the release page exchanges the one file that is wrong.
+>
+> The new version was checked on a computer and **has not been started on a tablet yet**. Try it with an empty card, and please report what happens.
 
 You need:
 
